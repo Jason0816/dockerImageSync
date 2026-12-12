@@ -124,6 +124,8 @@ jobs:
           SOURCE_DOCKERHUB_PASS: ${{ secrets.SOURCE_DOCKERHUB_PASS }}
           SOURCE_QUAY_USER: ${{ secrets.SOURCE_QUAY_USER }}
           SOURCE_QUAY_PASS: ${{ secrets.SOURCE_QUAY_PASS }}
+          SOURCE_GHCR_USER: ${{ secrets.SOURCE_GHCR_USER }}
+          SOURCE_GHCR_PASS: ${{ secrets.SOURCE_GHCR_PASS }}
         run: |
           set -euo pipefail
 
