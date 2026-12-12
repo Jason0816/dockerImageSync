@@ -252,6 +252,7 @@ Fork 或克隆本仓库，推送到自己的仓库。
 | `SWR_PROJECT_ID` | ✅ | `cn-east-4` 项目 ID |
 | `SOURCE_DOCKERHUB_USER` / `SOURCE_DOCKERHUB_PASS` | ⬜ | 私有镜像或规避匿名限流（推荐配只读 Token） |
 | `SOURCE_QUAY_USER` / `SOURCE_QUAY_PASS` | ⬜ | 私有 Quay 镜像 / 规避限流 |
+| `SOURCE_GHCR_USER` / `SOURCE_GHCR_PASS` | ⬜ | ghcr.io 只读凭证；**匿名拉取限速严重，GB 级镜像建议配置** |
 
 > 未配置 `SWR_AK/SK/PROJECT_ID` 时，「设为公开」步骤会跳过，不影响同步。
 
@@ -466,9 +467,28 @@ docker.io:
 quay.io:
   username: ${SOURCE_QUAY_USER}
   password: ${SOURCE_QUAY_PASS}
+ghcr.io:
+  username: ${SOURCE_GHCR_USER}
+  password: ${SOURCE_GHCR_PASS}
 ```
 
 > 目标区域不是 `cn-east-4` 时，必须同步修改这里的 key，否则认证失败。
+
+**关于 ghcr.io 凭证**：GitHub Container Registry 对**匿名拉取**有较严格的限速，拉取 GB 级镜像时会非常慢（实测匿名约 1.6 MB/s）。配置只读凭证后实测提升到约 7.5 MB/s：
+
+| 方式 | 实测平均带宽 |
+|---|---|
+| 匿名 | 1.63 MB/s（8.8 GB 镜像耗时 90 分钟） |
+| 配置 PAT（`read:packages`） | 7.52 MB/s（提升约 4.6 倍） |
+
+申请方式：GitHub → Settings → Developer settings → **Personal access tokens (classic)** → 勾选 **`read:packages`**，然后填入两个 Secrets：
+
+| Secret | 值 |
+|---|---|
+| `SOURCE_GHCR_USER` | GitHub 用户名 |
+| `SOURCE_GHCR_PASS` | `ghp_xxx`（classic PAT） |
+
+> 注意：Secret 只是存起来，还必须同时改 `auth.yaml`（上面这段）和工作流 `Run image-syncer` 步骤的 `env:` 透传，否则变量进不到容器里。
 
 ---
 
