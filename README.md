@@ -403,6 +403,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker>/api/config
 | `GITHUB_TOKEN` | ✅ | Fine-grained Token（Actions / Contents / Workflows） |
 | `APP_PASSWORD` | ✅ | 访问口令（未配置时接口返回 500，避免裸奔） |
 | `ADMIN_PASSWORD` | ⬜ | 管理员口令；未配置时删除接口返回 501，功能关闭 |
+| `SUPPORT_CONTACT` | ⬜ | 页面底部展示的联系方式（如 WeLink 工号）。由公开接口 `/api/support` 返回，**不要写进源码**；未配置时该行自动隐藏 |
+| `SUPPORT_CHANNEL` | ⬜ | 联系方式渠道名，默认 `Welink` |
 | `SWR_REGISTRY` | ⬜ | 目标 Registry，默认 `swr.cn-east-4.myhuaweicloud.com` |
 | `SWR_ORG` | ⬜ | 默认组织，默认 `ascend-sync` |
 | `ALLOWED_ORIGIN` | ⬜ | CORS 白名单，默认 `*` |
@@ -478,6 +480,7 @@ quay.io:
 |---|---|---|
 | `POST` | `/api/login` | `{password}` → `{ok, token, expires_at, role}` |
 | `GET` | `/api/session` | 校验令牌 → `{ok, role, adminEnabled}` |
+| `GET` | `/api/support` | **无需鉴权**：返回 `{ok, contact, channel}`，仅用于展示联系方式 |
 | `GET` | `/api/config` | registry / 默认组织（`default_arch` 仅供展示，前端不会自动选中） |
 | `POST` | `/api/sync` | `{source, org?, arch?, public?}` → `{ok, run_id, html_url, destination}` |
 | `GET` | `/api/status?id=` | 运行状态与步骤列表；完成时回写 D1 |
