@@ -1116,6 +1116,8 @@
       color: var(--faint);
     }
 
+    .sidebar-foot[hidden] { display: none; }
+
     /* ================= 支持联系方式 ================= */
     .support-line {
       display: flex;
@@ -1229,6 +1231,16 @@
     .stats-line b { color: var(--text-soft); font-weight: 600; }
 
     .spark { display: block; width: 100%; height: 24px; margin-top: 0.15rem; }
+
+    /* 来源说明并入统计条，省掉侧栏底部独立一行 */
+    .stats-src {
+      display: block;
+      margin-top: 0.05rem;
+      font-size: 0.56rem;
+      line-height: 1.4;
+      color: var(--faint);
+      text-align: right;
+    }
 
     /* 统计面板 */
     .modal-backdrop {
@@ -1857,13 +1869,15 @@
         <span>同步新的镜像后<br />记录会自动出现在这里</span>
       </div>
 
-      <button type="button" class="stats-strip" id="statsStrip" hidden aria-haspopup="dialog">
+      <button type="button" class="stats-strip" id="statsStrip" hidden aria-haspopup="dialog"
+              title="数据来自 GitHub Actions 运行记录">
         <span class="stats-line" id="statsLine"></span>
         <svg class="spark" id="spark" viewBox="0 0 240 28" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <span class="stats-src">来自 GitHub Actions</span>
       </button>
 
-      <div class="sidebar-foot">
-        <div>记录来自 GitHub Actions，所有人共享</div>
+      <div class="sidebar-foot" id="sidebarFoot">
+        <div id="footNote">记录来自 GitHub Actions，所有人共享</div>
         <div class="support-line" data-support hidden>
           <svg class="support-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 11.6a8.4 8.4 0 0 1-8.5 8.4 9 9 0 0 1-3.2-.6L4 21l1.7-4.4a8.1 8.1 0 0 1-1.2-4.3A8.4 8.4 0 0 1 13 3.9a8.4 8.4 0 0 1 8 7.7z" />
