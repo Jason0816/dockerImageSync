@@ -1116,6 +1116,87 @@
       color: var(--faint);
     }
 
+    /* ================= 支持联系方式 ================= */
+    .support-line {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.66rem;
+      line-height: 1.5;
+      /* --faint 对比度不足（约 2.4:1），联系方式属于有效信息，用 --dim */
+      color: var(--dim);
+      margin-top: 0.4rem;
+      min-width: 0;
+    }
+
+    .support-line[hidden] { display: none; }
+
+    .support-icon {
+      flex: none;
+      width: 12px;
+      height: 12px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      opacity: 0.85;
+    }
+
+    .support-text {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 工号做成可复制的小 chip，避免看起来像普通文字 */
+    .support-id {
+      flex: none;
+      width: auto;
+      min-height: 0;
+      margin: 0;
+      padding: 0.02rem 0.32rem;
+      border-radius: 4px;
+      border: 1px solid var(--divider);
+      background: var(--item-bg);
+      color: var(--text-soft);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.64rem;
+      font-weight: 500;
+      line-height: 1.5;
+      text-align: center;
+      min-width: 4.2rem;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
+    }
+
+    .support-id:hover {
+      border-color: var(--accent-soft-border);
+      color: var(--accent-text);
+      opacity: 1;
+    }
+
+    .support-id:active { background: var(--accent-soft-bg); }
+
+    .support-id[hidden] { display: none; }
+
+    .support-id.copied {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #22c55e;
+      background: rgba(34, 197, 94, 0.1);
+    }
+
+    /* 登录页：作为表单下方的辅助信息，与主操作拉开层级。
+       #loginMsg 已预留 1.2rem 高度（承载错误提示），这里只补一点间距，
+       避免表单与分隔线之间出现过大空白。 */
+    #loginView .support-line {
+      justify-content: center;
+      margin-top: 0.5rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--divider);
+    }
+
     /* 统计条：侧栏底部的一行洞察 + 迷你趋势 */
     .stats-strip {
       display: block;
@@ -1725,6 +1806,14 @@
     </form>
 
     <div id="loginMsg"></div>
+
+    <div class="support-line" data-support hidden>
+      <svg class="support-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21 11.6a8.4 8.4 0 0 1-8.5 8.4 9 9 0 0 1-3.2-.6L4 21l1.7-4.4a8.1 8.1 0 0 1-1.2-4.3A8.4 8.4 0 0 1 13 3.9a8.4 8.4 0 0 1 8 7.7z" />
+      </svg>
+      <span class="support-text" data-support-text></span>
+      <button type="button" class="support-id" data-support-copy hidden></button>
+    </div>
   </div>
 
   <!-- 主界面：左右结构 -->
@@ -1773,7 +1862,16 @@
         <svg class="spark" id="spark" viewBox="0 0 240 28" preserveAspectRatio="none" aria-hidden="true"></svg>
       </button>
 
-      <div class="sidebar-foot">记录来自 GitHub Actions，所有人共享</div>
+      <div class="sidebar-foot">
+        <div>记录来自 GitHub Actions，所有人共享</div>
+        <div class="support-line" data-support hidden>
+          <svg class="support-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 11.6a8.4 8.4 0 0 1-8.5 8.4 9 9 0 0 1-3.2-.6L4 21l1.7-4.4a8.1 8.1 0 0 1-1.2-4.3A8.4 8.4 0 0 1 13 3.9a8.4 8.4 0 0 1 8 7.7z" />
+          </svg>
+          <span class="support-text" data-support-text></span>
+          <button type="button" class="support-id" data-support-copy hidden></button>
+        </div>
+      </div>
     </aside>
 
     <!-- 统计详情面板 -->

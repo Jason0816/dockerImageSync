@@ -1734,6 +1734,58 @@ if (copyBtn) {
   });
 }
 
+/* ---------------- 支持联系方式（由 Worker 环境变量注入，仓库内不含明文） ---------------- */
+
+function bindCopyChip(el, value) {
+  el.addEventListener('click', async () => {
+    if (el.classList.contains('copied')) return;
+    try {
+      const ok = await writeClipboard(value);
+      if (!ok) return;
+      el.textContent = '已复制 ✓';
+      el.classList.add('copied');
+      setTimeout(() => {
+        el.textContent = value;
+        el.classList.remove('copied');
+      }, 1500);
+    } catch { /* 复制失败保持原样，用户可手动选中 */ }
+  });
+}
+
+/**
+ * 联系方式的文案与账号都来自 Worker 的 SUPPORT_CONTACT / SUPPORT_CHANNEL，
+ * 未配置时整行保持 hidden，仓库里不会出现任何明文账号。
+ */
+async function loadSupport() {
+  const lines = document.querySelectorAll('[data-support]');
+  if (!lines.length) return;
+
+  try {
+    const resp = await apiFetch('/api/support');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const contact = String((data && data.contact) || '').trim();
+    if (!contact) return; // 未配置：保持隐藏
+    const channel = String((data && data.channel) || 'Welink').trim();
+
+    lines.forEach((line) => {
+      const textEl = line.querySelector('[data-support-text]');
+      const btn = line.querySelector('[data-support-copy]');
+      if (textEl) textEl.textContent = `如遇问题，请 ${channel} 联系`;
+      if (btn) {
+        btn.textContent = contact;
+        btn.hidden = false;
+        btn.title = `点击复制：${contact}`;
+        btn.setAttribute('aria-label', `复制 ${channel} 联系方式 ${contact}`);
+        bindCopyChip(btn, contact);
+      }
+      line.hidden = false;
+    });
+  } catch { /* 网络异常时保持隐藏，不打扰主流程 */ }
+}
+
+loadSupport();
+
 loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
 
