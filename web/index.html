@@ -502,6 +502,26 @@
       transition: box-shadow 0.2s;
     }
 
+    /* 目标区域：与架构 chips 同款视觉，但更紧凑（通常只有 2 个选项） */
+    .region-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .region-chips .chip { flex: 1 1 0; min-width: 0; }
+
+    .region-chips .chip-body { padding: 0.55rem 0.7rem; }
+
+    .region-chips .chip-name { font-size: 0.82rem; }
+
+    .region-chips .chip-desc {
+      font-size: 0.68rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .arch-chips.invalid {
       animation: chip-shake 0.4s ease;
       box-shadow: 0 0 0 2px var(--err-border);
@@ -1968,6 +1988,15 @@
             </button>
           </div>
           <div class="hint" id="orgHint">SWR 组织名，默认 ascend-sync；已锁定，解锁后可修改</div>
+        </div>
+
+        <div class="form-group" id="regionGroup">
+          <label id="regionLabel">目标区域 <span class="req" aria-hidden="true">*</span></label>
+          <div class="region-chips" id="regionChips" role="radiogroup" aria-labelledby="regionLabel"
+               aria-required="true">
+            <!-- 选项由 app.js 按后端 /api/config 返回动态渲染 -->
+          </div>
+          <div class="hint" id="regionHint">同步到哪个区域的 SWR；不同区域的拉取速度差异较大</div>
         </div>
 
         <div class="form-group" id="archGroup">

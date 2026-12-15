@@ -47,6 +47,11 @@ on:
         required: false
         type: string
         default: '12'
+      region:
+        description: '目标 SWR 区域（仅用于日志标识；实际目标由 destination 决定）'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   sync:
@@ -154,6 +159,8 @@ jobs:
         env:
           SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
           SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+          HK_SWR_USERNAME: ${{ secrets.HK_SWR_USERNAME }}
+          HK_SWR_PASSWORD: ${{ secrets.HK_SWR_PASSWORD }}
           SOURCE_DOCKERHUB_USER: ${{ secrets.SOURCE_DOCKERHUB_USER }}
           SOURCE_DOCKERHUB_PASS: ${{ secrets.SOURCE_DOCKERHUB_PASS }}
           SOURCE_QUAY_USER: ${{ secrets.SOURCE_QUAY_USER }}
@@ -306,6 +313,7 @@ jobs:
           SWR_AK: ${{ secrets.SWR_AK }}
           SWR_SK: ${{ secrets.SWR_SK }}
           SWR_PROJECT_ID: ${{ secrets.SWR_PROJECT_ID }}
+          HK_SWR_PROJECT_ID: ${{ secrets.HK_SWR_PROJECT_ID }}
         run: |
           DESTINATIONS=$(grep -v '^[[:space:]]*#' images.yaml \
             | sed '/^[[:space:]]*$/d' \

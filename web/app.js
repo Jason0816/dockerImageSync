@@ -92,7 +92,7 @@ const chartAxis = document.getElementById('chartAxis');
 const slowestList = document.getElementById('slowestList');
 const topRepoList = document.getElementById('topRepoList');
 
-let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG };
+let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG, defaultRegion: 'cn-east-4' };
 let pollTimer = null;
 let pollStartedAt = 0;
 let trackingActive = false;
@@ -372,6 +372,68 @@ function setArch(value) {
   });
 }
 
+/* ---------------- 目标区域 ---------------- */
+
+let regionPresets = [];   // [{ id, label, registry }]
+
+/** 当前选中的区域；未渲染或未选时回落到默认 */
+function selectedRegion() {
+  const checked = document.querySelector('input[name="region"]:checked');
+  if (checked) return checked.value;
+  return scrollInfo.defaultRegion || '';
+}
+
+/** 当前区域的 registry 域名 */
+function regionRegistry(regionId) {
+  const hit = regionPresets.find((r) => r.id === regionId);
+  if (hit) return hit.registry;
+  return scrollInfo.registry || FALLBACK_REGISTRY;
+}
+
+/** 按 /api/config 返回的 regions 渲染选项（默认选中 default_region） */
+function renderRegionChips(regions, defaultRegion) {
+  regionPresets = Array.isArray(regions) ? regions : [];
+  const box = document.getElementById('regionChips');
+  if (!box) return;
+  box.innerHTML = '';
+
+  if (!regionPresets.length) {
+    // 后端未返回 regions（旧版 Worker）：整块隐藏，避免出现空的选择器
+    const group = document.getElementById('regionGroup');
+    if (group) group.style.display = 'none';
+    return;
+  }
+
+  const active = regionPresets.some((r) => r.id === defaultRegion)
+    ? defaultRegion
+    : regionPresets[0].id;
+
+  regionPresets.forEach((r) => {
+    const label = document.createElement('label');
+    label.className = 'chip';
+
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'region';
+    input.value = r.id;
+    input.checked = r.id === active;
+
+    const body = document.createElement('span');
+    body.className = 'chip-body';
+    const name = document.createElement('span');
+    name.className = 'chip-name';
+    name.textContent = r.label;
+    const desc = document.createElement('span');
+    desc.className = 'chip-desc';
+    desc.textContent = r.registry;
+    desc.title = r.registry;
+    body.append(name, desc);
+
+    label.append(input, body);
+    box.appendChild(label);
+  });
+}
+
 function clearArchError() {
   if (archChips) archChips.classList.remove('invalid');
   if (archError) archError.classList.remove('visible');
@@ -472,7 +534,8 @@ function renderPreview() {
   }
   const org = (orgInput.value || '').trim() || scrollInfo.defaultOrg;
   const tag = parsed.tag || DEFAULT_TAG;
-  previewTarget.textContent = `${scrollInfo.registry}/${org}/${parsed.repo}:${tag}`;
+  const registry = regionRegistry(selectedRegion());
+  previewTarget.textContent = `${registry}/${org}/${parsed.repo}:${tag}`;
   scheduleSyncedCheck(arch);
 }
 
@@ -1471,7 +1534,9 @@ async function loadConfig() {
     if (data && data.ok) {
       scrollInfo.registry = data.registry || FALLBACK_REGISTRY;
       scrollInfo.defaultOrg = data.default_org || FALLBACK_ORG;
+      scrollInfo.defaultRegion = data.default_region || 'cn-east-4';
       if (!orgInput.value.trim()) orgInput.value = scrollInfo.defaultOrg;
+      renderRegionChips(data.regions, scrollInfo.defaultRegion);
       // 刻意不预选架构：默认值会让用户以为系统已替他选好，导致漏选
       renderPreview();
     }
@@ -1635,6 +1700,15 @@ if (archChips) {
   archChips.addEventListener('change', () => {
     clearArchError();
     renderPreview();
+  });
+}
+
+// 区域切换：目标地址的 registry 会变，预览与"已同步"提示都要刷新
+const regionChipsBox = document.getElementById('regionChips');
+if (regionChipsBox) {
+  regionChipsBox.addEventListener('change', () => {
+    renderPreview();
+    scheduleSyncedCheck(selectedArch());
   });
 }
 
@@ -1943,6 +2017,7 @@ form.addEventListener('submit', async (e) => {
   const source = sourceInput.value.trim();
   const org = orgInput.value.trim();
   const arch = selectedArch();
+  const region = selectedRegion();
   const makePublic = isPublicInput ? isPublicInput.checked : true;
 
   if (!source) {
@@ -1972,7 +2047,7 @@ form.addEventListener('submit', async (e) => {
     const response = await apiFetch('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, org, arch, public: makePublic }),
+      body: JSON.stringify({ source, org, arch, region, public: makePublic }),
     });
 
     if (response.status === 401) {

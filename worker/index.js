@@ -585,9 +585,57 @@ function parseImage(source) {
 }
 
 /**
+ * 可选的 SWR 区域。新增区域时只改这里（并补上对应的 GitHub Secrets）。
+ * id 用华为云 region id，与 SWR API 的 remoteRegionId 保持一致，方便后续做跨区域同步。
+ */
+const REGION_PRESETS = {
+  'cn-east-4': {
+    label: '华东二（上海）',
+    registry: 'swr.cn-east-4.myhuaweicloud.com',
+  },
+  'ap-southeast-1': {
+    label: '中国-香港',
+    registry: 'swr.ap-southeast-1.myhuaweicloud.com',
+  },
+};
+
+/** 从 registry 域名反推 region id */
+function regionFromRegistry(registry) {
+  const host = String(registry || '').toLowerCase();
+  for (const [id, cfg] of Object.entries(REGION_PRESETS)) {
+    if (host === cfg.registry.toLowerCase()) return id;
+  }
+  return null;
+}
+
+/** 默认 region：优先 SWR_REGION，其次从 SWR_REGISTRY 反推，最后回落到 cn-east-4 */
+function defaultRegionOf(env) {
+  const explicit = (env.SWR_REGION || '').trim().toLowerCase();
+  if (explicit && REGION_PRESETS[explicit]) return explicit;
+  const fromRegistry = regionFromRegistry(registryOf(env));
+  return fromRegistry || 'cn-east-4';
+}
+
+/** 校验并返回 region id */
+function normalizeRegion(env, region) {
+  const value = (region && String(region).trim().toLowerCase()) || defaultRegionOf(env);
+  if (!REGION_PRESETS[value]) {
+    const ids = Object.keys(REGION_PRESETS).join(' / ');
+    throw new Error(`不支持的区域，可选：${ids}`);
+  }
+  return value;
+}
+
+/** 某个 region 的 registry 域名 */
+function registryForRegion(region) {
+  const preset = REGION_PRESETS[region];
+  return preset ? preset.registry : registryOf({});
+}
+
+/**
  * 由源地址推导 SWR 目标地址
  */
-function buildDestination(env, source, orgRaw) {
+function buildDestination(env, source, orgRaw, regionRaw) {
   const parsed = parseImage(source);
   if (!parsed) throw new Error('无法解析源镜像地址');
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(parsed.repo)) {
@@ -596,13 +644,15 @@ function buildDestination(env, source, orgRaw) {
 
   const org = normalizeOrg(env, orgRaw);
   const tag = parsed.tag || DEFAULT_TAG;
+  const region = normalizeRegion(env, regionRaw);
   return {
-    destination: `${registryOf(env)}/${org}/${parsed.repo}:${tag}`,
+    destination: `${registryForRegion(region)}/${org}/${parsed.repo}:${tag}`,
     // 交给 workflow 的源地址：显式补齐 tag，确保只同步单个 tag
     source: `${source.trim()}${parsed.tag ? '' : `:${DEFAULT_TAG}`}`,
     repo: parsed.repo,
     tag,
     org,
+    region,
   };
 }
 
@@ -624,11 +674,19 @@ function normalizePublic(value) {
 }
 
 async function handleConfig(env) {
+  const defaultRegion = defaultRegionOf(env);
   return jsonResponse(env, {
     ok: true,
-    registry: registryOf(env),
+    // 兼容旧前端：registry 表示默认区域的域名
+    registry: registryForRegion(defaultRegion),
     default_org: (env.SWR_ORG || DEFAULT_ORG).trim(),
     default_arch: DEFAULT_ARCH,
+    default_region: defaultRegion,
+    regions: Object.entries(REGION_PRESETS).map(([id, cfg]) => ({
+      id,
+      label: cfg.label,
+      registry: cfg.registry,
+    })),
   });
 }
 
@@ -657,7 +715,7 @@ async function handleSync(request, env) {
     return jsonResponse(env, { error: 'Invalid JSON body' }, 400);
   }
 
-  const { source, destination, tags, org, arch } = body || {};
+  const { source, destination, tags, org, arch, region } = body || {};
   const publicValue = normalizePublic(body && body.public);
 
   if (!source || typeof source !== 'string' || !source.trim()) {
@@ -684,7 +742,7 @@ async function handleSync(request, env) {
       }
       target = { destination: dest, source: source.trim() };
     } else {
-      target = buildDestination(env, source, org);
+      target = buildDestination(env, source, org, region);
     }
   } catch (err) {
     return jsonResponse(env, { error: err.message }, 400);
@@ -705,6 +763,7 @@ async function handleSync(request, env) {
           tags: (tags || '').trim(),
           arch: archValue,
           public: String(publicValue),
+          region: target.region || '',
         },
       }),
     });
