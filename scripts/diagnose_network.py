@@ -233,9 +233,12 @@ def measure_upload(swr_host, org, user, pwd, token):
 
 
 def _upload_worker(swr_host, org, token, idx, per_mb, out):
-    """单个并发通道：独立仓库 + 独立 upload session，测完取消"""
-    import threading  # noqa: F401  (仅为可读性)
-    repo = f'{org}/network-diagnose-{idx}'
+    """单个并发通道：共用同一仓库、各自独立的 upload session，测完取消。
+
+    注意：必须共用同一个 repo —— token 的 scope 是按仓库限定的，
+    用不同 repo 会 401。
+    """
+    repo = f'{org}/network-diagnose'
     url = f'https://{swr_host}/v2/{repo}/blobs/uploads/'
     s, b, h = http(url, headers={'Authorization': 'Bearer ' + token,
                                  'Content-Length': '0'}, data=b'', method='POST')
@@ -260,7 +263,7 @@ def _upload_worker(swr_host, org, token, idx, per_mb, out):
     sent = 0
     cur = loc
     try:
-        while sent < target and time.time() - t0 < 75:
+        while sent < target and time.time() - t0 < 120:
             s2, b2, h2 = http(cur, headers={'Authorization': 'Bearer ' + token,
                                             'Content-Type': 'application/octet-stream'},
                               data=chunk, method='PATCH', timeout=90)
@@ -356,8 +359,8 @@ def main():
         else:
             ul = measure_upload(swr_host, org, swr_user, swr_pwd, stok)
             print('  单连接测速完成，继续测 4 并发…')
-            stok2 = registry_token(swr_host, f'{org}/network-diagnose-1', swr_user, swr_pwd, 'pull,push') or stok
-            uc = measure_upload_concurrent(swr_host, org, stok2, concurrency=4, per_mb=6)
+            # 并发通道共用同一个仓库，因此复用同一 token
+            uc = measure_upload_concurrent(swr_host, org, stok, concurrency=4, per_mb=2)
 
     # 汇总
     print()
