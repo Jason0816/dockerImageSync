@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: '30'
+      diagnose:
+        description: '可选：先跑一次链路测速（下载/上传各采样 200MB），用于排查同步过慢（true / false）'
+        required: false
+        type: string
+        default: 'false'
 
 jobs:
   sync:
@@ -114,6 +119,24 @@ jobs:
             cat images.yaml 2>/dev/null || echo "(未生成)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnose network link
+        if: github.event.inputs.diagnose == 'true'
+        shell: bash
+        continue-on-error: true
+        env:
+          SOURCE: ${{ github.event.inputs.source }}
+          SWR_REGISTRY: ${{ vars.SWR_REGISTRY || 'swr.cn-east-4.myhuaweicloud.com' }}
+          SWR_ORG: ${{ vars.SWR_ORG || 'ascend-sync' }}
+          SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+          SOURCE_DOCKERHUB_USER: ${{ secrets.SOURCE_DOCKERHUB_USER }}
+          SOURCE_DOCKERHUB_PASS: ${{ secrets.SOURCE_DOCKERHUB_PASS }}
+          SOURCE_QUAY_USER: ${{ secrets.SOURCE_QUAY_USER }}
+          SOURCE_QUAY_PASS: ${{ secrets.SOURCE_QUAY_PASS }}
+          SOURCE_GHCR_USER: ${{ secrets.SOURCE_GHCR_USER }}
+          SOURCE_GHCR_PASS: ${{ secrets.SOURCE_GHCR_PASS }}
+        run: python3 scripts/diagnose_network.py
 
       - name: Run image-syncer
         shell: bash
