@@ -1,0 +1,202 @@
+# skopeo 版同步工作流（实验分支用）
+#
+# 与 sync-images.yml 的差别只有「Run image-syncer」→「Run skopeo」这一步：
+#   - skopeo 能正确处理含 attestation（unknown/unknown）的 OCI index
+#   - 用平台列表 + --strip-removed-platforms 精确裁剪架构
+#
+# 其余逻辑（images.yaml 生成、设为公开、Job Summary）与原工作流保持一致。
+
+name: Sync Container Images (skopeo)
+run-name: Sync ${{ inputs.source }} → ${{ inputs.destination }} [${{ inputs.arch == 'all' && 'amd64+arm64' || (inputs.arch || 'amd64') }}] (skopeo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: '源镜像地址（可带 tag）'
+        required: true
+        type: string
+      destination:
+        description: '目标镜像地址'
+        required: true
+        type: string
+      tags:
+        description: '可选：逗号分隔 tag 列表；留空=按源地址 tag；all=强制全量'
+        required: false
+        type: string
+        default: ''
+      arch:
+        description: '目标架构：amd64 / arm64 / all（all = 仅 amd64 + arm64）'
+        required: false
+        type: string
+        default: 'amd64'
+      public:
+        description: '同步后是否设为公开：true / false'
+        required: false
+        type: string
+        default: 'true'
+      proc:
+        description: '并发任务数（默认 6）'
+        required: false
+        type: string
+        default: '6'
+      region:
+        description: '目标 SWR 区域（仅日志标识）'
+        required: false
+        type: string
+        default: ''
+
+env:
+  SKOPEO_IMAGE: 'quay.io/skopeo/stable:v1.25'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Generate images.yaml from inputs
+        shell: bash
+        run: |
+          SOURCE="${{ github.event.inputs.source }}"
+          DESTINATION="${{ github.event.inputs.destination }}"
+          TAGS="${{ github.event.inputs.tags }}"
+
+          echo "Generating images.yaml..."
+          echo "  Source:      $SOURCE"
+          echo "  Destination: $DESTINATION"
+          echo "  Tags:        ${TAGS:-(auto)}"
+
+          strip_tag() {
+            local addr="$1"
+            if [[ "$addr" =~ ^([^:]+):([^:/]+)$ ]]; then
+              echo "${BASH_REMATCH[1]}"
+            else
+              echo "$addr"
+            fi
+          }
+
+          extract_tag() {
+            local addr="$1"
+            if [[ "$addr" =~ ^[^:]+:([^:/]+)$ ]]; then
+              echo "${BASH_REMATCH[1]}"
+            else
+              echo ""
+            fi
+          }
+
+          SOURCE_BASE=$(strip_tag "$SOURCE")
+          DEST_BASE=$(strip_tag "$DESTINATION")
+          SOURCE_TAG=$(extract_tag "$SOURCE")
+
+          if [ "$TAGS" = "all" ]; then
+            echo "Mode: all tags (forced)"
+            printf '%s: %s\n' "$SOURCE_BASE" "$DEST_BASE" > images.yaml
+          elif [ -n "$TAGS" ]; then
+            echo "Mode: explicit tags ($TAGS)"
+            : > images.yaml
+            IFS=',' read -ra TAG_ARRAY <<< "$TAGS"
+            for tag in "${TAG_ARRAY[@]}"; do
+              tag=$(echo "$tag" | xargs)
+              [ -z "$tag" ] && continue
+              printf '%s:%s: %s:%s\n' "$SOURCE_BASE" "$tag" "$DEST_BASE" "$tag" >> images.yaml
+            done
+          elif [ -n "$SOURCE_TAG" ]; then
+            echo "Mode: single tag from source address ($SOURCE_TAG)"
+            printf '%s:%s: %s:%s\n' "$SOURCE_BASE" "$SOURCE_TAG" "$DEST_BASE" "$SOURCE_TAG" > images.yaml
+          else
+            echo "Mode: all tags"
+            printf '%s: %s\n' "$SOURCE_BASE" "$DEST_BASE" > images.yaml
+          fi
+
+          echo "--- Generated images.yaml ---"
+          cat images.yaml
+          echo "-----------------------------"
+
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### 同步规则"
+            echo '```yaml'
+            cat images.yaml 2>/dev/null || echo "(未生成)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare skopeo
+        shell: bash
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check pyyaml
+          echo "=== 拉取 skopeo 镜像 ==="
+          docker pull "$SKOPEO_IMAGE"
+          echo "=== 版本 ==="
+          docker run --rm "$SKOPEO_IMAGE" --version
+          echo "=== 是否支持 --strip-removed-platforms ==="
+          if docker run --rm "$SKOPEO_IMAGE" copy --help 2>&1 | grep -q 'strip-removed-platforms'; then
+            echo "支持 ✅"
+          else
+            echo "不支持 ❌（all 架构会失败）"
+          fi
+
+      - name: Run skopeo sync
+        shell: bash
+        env:
+          SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+          HK_SWR_USERNAME: ${{ secrets.HK_SWR_USERNAME }}
+          HK_SWR_PASSWORD: ${{ secrets.HK_SWR_PASSWORD }}
+          SOURCE_DOCKERHUB_USER: ${{ secrets.SOURCE_DOCKERHUB_USER }}
+          SOURCE_DOCKERHUB_PASS: ${{ secrets.SOURCE_DOCKERHUB_PASS }}
+          SOURCE_QUAY_USER: ${{ secrets.SOURCE_QUAY_USER }}
+          SOURCE_QUAY_PASS: ${{ secrets.SOURCE_QUAY_PASS }}
+          SOURCE_GHCR_USER: ${{ secrets.SOURCE_GHCR_USER }}
+          SOURCE_GHCR_PASS: ${{ secrets.SOURCE_GHCR_PASS }}
+        run: |
+          set -uo pipefail
+
+          ARCH="${{ github.event.inputs.arch }}"
+          if [ -z "$ARCH" ]; then ARCH="amd64"; fi
+          PROC="${{ github.event.inputs.proc }}"
+          if ! [[ "${PROC:-}" =~ ^[0-9]+$ ]] || [ "${PROC:-0}" -lt 1 ] || [ "${PROC:-0}" -gt 32 ]; then
+            PROC=6
+          fi
+
+          echo "Arch filter: ${ARCH}"
+          echo "并发任务数 : ${PROC}"
+
+          set +e
+          ARCH="$ARCH" \
+          PROC="$PROC" \
+          SKOPEO_IMAGE="$SKOPEO_IMAGE" \
+          TASK_TIMEOUT=3600 \
+          python3 scripts/sync_with_skopeo.py 2>&1 | tee syncer.log
+          RC=${PIPESTATUS[0]}
+          set -e
+
+          echo ""
+          echo "skopeo 退出码: $RC"
+          if [ "$RC" != "0" ]; then
+            echo "::error title=同步失败::有镜像同步失败，详情见上方日志与 Job Summary"
+            exit "$RC"
+          fi
+
+      - name: Set SWR repositories public
+        if: success() && github.event.inputs.public != 'false'
+        shell: bash
+        continue-on-error: true
+        env:
+          SWR_AK: ${{ secrets.SWR_AK }}
+          SWR_SK: ${{ secrets.SWR_SK }}
+          SWR_PROJECT_ID: ${{ secrets.SWR_PROJECT_ID }}
+          HK_SWR_PROJECT_ID: ${{ secrets.HK_SWR_PROJECT_ID }}
+        run: |
+          DESTINATIONS=$(grep -v '^[[:space:]]*#' images.yaml \
+            | sed '/^[[:space:]]*$/d' \
+            | awk -F': ' '{print $2}' \
+            | paste -sd, -)
+          echo "目标仓库: ${DESTINATIONS}"
+          python3 -m pip install --quiet --disable-pip-version-check huaweicloudsdkcore huaweicloudsdkswr
+          SWR_DESTINATIONS="$DESTINATIONS" python3 scripts/make_repo_public.py
