@@ -42,6 +42,11 @@ on:
         required: false
         type: string
         default: 'false'
+      proc:
+        description: '并发传输任务数（默认 12）。跨境上行慢时可调大（8-16），受 SWR 限制不建议超过 16'
+        required: false
+        type: string
+        default: '12'
 
 jobs:
   sync:
@@ -170,7 +175,14 @@ jobs:
           tar -xzf image-syncer.tar.gz image-syncer
           chmod +x image-syncer
 
-          ARGS=(--auth=./auth.yaml --images=./images.yaml --os=linux --proc=6 --retries=2)
+          # 并发任务数：跨境上行慢时调大有效（实测 4 并发 ≈ 2.3x 单连接）
+          PROC="${{ github.event.inputs.proc }}"
+          if ! [[ "${PROC:-}" =~ ^[0-9]+$ ]] || [ "${PROC:-0}" -lt 1 ] || [ "${PROC:-0}" -gt 32 ]; then
+            PROC=12
+          fi
+          echo "并发任务数: ${PROC}"
+
+          ARGS=(--auth=./auth.yaml --images=./images.yaml --os=linux --proc="${PROC}" --retries=2)
           # --arch 是 stringArray，可传多个。
           # 「全部平台」(all) 只同步 amd64 + arm64，不同步 386/ppc64le/riscv64/s390x 等，
           # 因为这些平台在华为云 SWR 场景基本用不到，全量会显著拖慢同步。
