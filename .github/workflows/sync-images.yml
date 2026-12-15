@@ -37,6 +37,11 @@ on:
         required: false
         type: string
         default: 'false'
+      diagnose_only:
+        description: '可选：只做链路测速，不同步镜像（true / false）。用于快速判断当前跨境链路是否可用'
+        required: false
+        type: string
+        default: 'false'
 
 jobs:
   sync:
@@ -121,7 +126,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Diagnose network link
-        if: github.event.inputs.diagnose == 'true'
+        if: github.event.inputs.diagnose == 'true' || github.event.inputs.diagnose_only == 'true'
         shell: bash
         continue-on-error: true
         env:
@@ -139,6 +144,7 @@ jobs:
         run: python3 scripts/diagnose_network.py
 
       - name: Run image-syncer
+        if: github.event.inputs.diagnose_only != 'true'
         shell: bash
         env:
           SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
@@ -281,7 +287,7 @@ jobs:
           exit 0
 
       - name: Set SWR repositories public
-        if: success() && github.event.inputs.public != 'false'
+        if: success() && github.event.inputs.public != 'false' && github.event.inputs.diagnose_only != 'true'
         shell: bash
         continue-on-error: true
         env:

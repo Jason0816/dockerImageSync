@@ -182,7 +182,7 @@ def measure_upload(swr_host, org, user, pwd, token):
     hdrs = {'Authorization': 'Bearer ' + token, 'Content-Length': '0'}
     s, b, hdrs_resp = http(upload_url, headers=hdrs, data=b'', method='POST')
     if s not in (201, 202):
-        return {'ok': False, 'error': f'开始上传失败 HTTP {s}: {b[:100].decode("utf-8","replace")}'}
+        return {'ok': False, 'error': f'开始上传失败 HTTP {s}'}
 
     location = ''
     for k, v in hdrs_resp.items():
@@ -232,6 +232,90 @@ def measure_upload(swr_host, org, user, pwd, token):
     }
 
 
+def _upload_worker(swr_host, org, token, idx, per_mb, out):
+    """单个并发通道：独立仓库 + 独立 upload session，测完取消"""
+    import threading  # noqa: F401  (仅为可读性)
+    repo = f'{org}/network-diagnose-{idx}'
+    url = f'https://{swr_host}/v2/{repo}/blobs/uploads/'
+    s, b, h = http(url, headers={'Authorization': 'Bearer ' + token,
+                                 'Content-Length': '0'}, data=b'', method='POST')
+    if s not in (201, 202):
+        out.append({'ok': False, 'error': f'HTTP {s}', 'bytes': 0, 'seconds': 0})
+        return
+
+    loc = ''
+    for k, v in h.items():
+        if k.lower() == 'location':
+            loc = v
+            break
+    if not loc:
+        out.append({'ok': False, 'error': 'no location', 'bytes': 0, 'seconds': 0})
+        return
+    if loc.startswith('/'):
+        loc = f'https://{swr_host}{loc}'
+
+    chunk = os.urandom(1024 * 1024)
+    target = per_mb * 1024 * 1024
+    t0 = time.time()
+    sent = 0
+    cur = loc
+    try:
+        while sent < target and time.time() - t0 < 75:
+            s2, b2, h2 = http(cur, headers={'Authorization': 'Bearer ' + token,
+                                            'Content-Type': 'application/octet-stream'},
+                              data=chunk, method='PATCH', timeout=90)
+            if s2 not in (202, 204):
+                break
+            sent += len(chunk)
+            for k, v in h2.items():
+                if k.lower() == 'location':
+                    nxt = v
+                    cur = f'https://{swr_host}{nxt}' if nxt.startswith('/') else nxt
+                    break
+    except Exception as e:
+        out.append({'ok': False, 'error': str(e)[:80], 'bytes': sent,
+                    'seconds': time.time() - t0})
+        return
+
+    dt = time.time() - t0
+    try:
+        http(cur, headers={'Authorization': 'Bearer ' + token}, method='DELETE', timeout=30)
+    except Exception:
+        pass
+    out.append({'ok': sent > 0, 'bytes': sent, 'seconds': dt})
+
+
+def measure_upload_concurrent(swr_host, org, token, concurrency=4, per_mb=6):
+    """③ 并发上传测速：判断限速是按单连接还是按总带宽"""
+    import threading
+
+    out = []
+    threads = [threading.Thread(target=_upload_worker,
+                                args=(swr_host, org, token, i, per_mb, out))
+               for i in range(concurrency)]
+    t0 = time.time()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    wall = time.time() - t0
+
+    ok = [r for r in out if r.get('ok')]
+    if not ok:
+        err = out[0].get('error') if out else '全部失败'
+        return {'ok': False, 'error': str(err)[:100]}
+
+    total_bytes = sum(r['bytes'] for r in ok)
+    # 用整体墙钟时间算总吞吐（最能反映并发是否叠加）
+    return {
+        'ok': True,
+        'channels': len(ok),
+        'bytes': total_bytes,
+        'seconds': round(wall, 2),
+        'mbps': round(total_bytes / 1e6 / wall, 3) if wall else 0,
+    }
+
+
 def main():
     source = env('SOURCE')
     swr_host = env('SWR_REGISTRY', 'swr.cn-east-4.myhuaweicloud.com').replace('https://', '').rstrip('/')
@@ -262,14 +346,18 @@ def main():
 
     print()
     print('② SWR 上传凭证: %s' % ('已配置' if swr_user and swr_pwd else '未配置'))
+    ul = {'ok': False, 'error': '未配置 SWR 凭证'}
+    uc = {'ok': False, 'error': '未配置 SWR 凭证'}
     if swr_user and swr_pwd:
         stok = registry_token(swr_host, f'{org}/network-diagnose', swr_user, swr_pwd, 'pull,push')
         if not stok:
             ul = {'ok': False, 'error': '无法获取 SWR token（检查 SWR_USERNAME/PASSWORD）'}
+            uc = ul
         else:
             ul = measure_upload(swr_host, org, swr_user, swr_pwd, stok)
-    else:
-        ul = {'ok': False, 'error': '未配置 SWR 凭证'}
+            print('  单连接测速完成，继续测 4 并发…')
+            stok2 = registry_token(swr_host, f'{org}/network-diagnose-1', swr_user, swr_pwd, 'pull,push') or stok
+            uc = measure_upload_concurrent(swr_host, org, stok2, concurrency=4, per_mb=6)
 
     # 汇总
     print()
@@ -287,10 +375,19 @@ def main():
         print('① 源站下载 : 失败 %s' % dl.get('error', ''))
 
     if ul.get('ok'):
-        print('② SWR 上传 : %.2f MB/s  (%d MB / %.1fs)'
+        print('② SWR 上传（单连接）: %.2f MB/s  (%d MB / %.1fs)'
               % (ul['mbps'], ul['bytes'] // 10**6, ul['seconds']))
     else:
-        print('② SWR 上传 : 失败 %s' % ul.get('error', ''))
+        print('② SWR 上传（单连接）: 失败 %s' % ul.get('error', ''))
+
+    if uc.get('ok'):
+        print('③ SWR 上传（%d 并发）: %.2f MB/s  (%d MB / %.1fs)'
+              % (uc['channels'], uc['mbps'], uc['bytes'] // 10**6, uc['seconds']))
+        if ul.get('ok') and ul['mbps'] > 0:
+            print('   并发收益：%.1fx（单连接 %.2f → %d 并发 %.2f MB/s）'
+                  % (uc['mbps'] / ul['mbps'], ul['mbps'], uc['channels'], uc['mbps']))
+    else:
+        print('③ SWR 上传（并发）: 失败 %s' % uc.get('error', ''))
 
     print()
     if dl.get('ok') and ul.get('ok'):
@@ -301,7 +398,18 @@ def main():
         elif d < u * 0.5:
             print('结论：瓶颈在 ① 源站 → runner 的下载')
         else:
-            print('结论：两段速度接近，链路整体正常；若同步仍慢，可能是并发或单层过大')
+            print('结论：两段速度接近，链路整体正常')
+
+    if ul.get('ok') and uc.get('ok') and ul['mbps'] > 0:
+        gain = uc['mbps'] / ul['mbps']
+        print()
+        if gain >= 2:
+            print('并发判断：✅ 限速按单连接计，调大 --proc 可显著提速（并发收益 %.1fx）' % gain)
+        elif gain >= 1.3:
+            print('并发判断：🟡 并发有一定帮助（%.1fx），但提升有限' % gain)
+        else:
+            print('并发判断：❌ 并发几乎无收益（%.1fx），瓶颈是链路总带宽，加并发无用' % gain)
+
     print('=' * 62)
 
     # 写 job summary
@@ -313,8 +421,15 @@ def main():
                 fh.write('| 链路 | 结果 |\n|---|---|\n')
                 fh.write('| ① 源站 → runner | %s |\n'
                          % (('**%.2f MB/s**' % dl['mbps']) if dl.get('ok') else dl.get('error', '失败')))
-                fh.write('| ② runner → SWR | %s |\n'
+                fh.write('| ② runner → SWR（单连接） | %s |\n'
                          % (('**%.2f MB/s**' % ul['mbps']) if ul.get('ok') else ul.get('error', '失败')))
+                fh.write('| ③ runner → SWR（4 并发） | %s |\n'
+                         % (('**%.2f MB/s**' % uc['mbps']) if uc.get('ok') else uc.get('error', '失败')))
+                if ul.get('ok') and uc.get('ok') and ul['mbps'] > 0:
+                    fh.write('\n> 并发收益 **%.1fx**：%s\n'
+                             % (uc['mbps'] / ul['mbps'],
+                                '调大 `--proc` 有效' if uc['mbps'] / ul['mbps'] >= 2
+                                else '说明瓶颈是链路总带宽，加并发无用'))
         except Exception:
             pass
 
