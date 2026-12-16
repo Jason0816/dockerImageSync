@@ -120,22 +120,12 @@ jobs:
           cat images.yaml
           echo "-----------------------------"
 
-      - name: Write job summary
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "### 同步规则"
-            echo '```yaml'
-            cat images.yaml 2>/dev/null || echo "(未生成)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Parse destination
         id: parse_dest
         shell: bash
         run: |
           set -euo pipefail
+          date +%s > /tmp/job-start
           DEST=$(grep -v '^[[:space:]]*#' images.yaml \
             | sed '/^[[:space:]]*$/d' \
             | awk -F': ' '{print $2}' \
@@ -196,19 +186,23 @@ jobs:
           echo "Arch filter: ${ARCH}"
           echo "并发任务数 : ${PROC}"
 
+          START=$(date +%s)
           set +e
           ARCH="$ARCH" \
           PROC="$PROC" \
           SKOPEO_IMAGE="$SKOPEO_IMAGE" \
           TASK_TIMEOUT=3600 \
+          PUSH_RESULT=/tmp/push-result.json \
           python3 scripts/sync_with_skopeo.py 2>&1 | tee syncer.log
           RC=${PIPESTATUS[0]}
           set -e
+          END=$(date +%s)
+          SECS=$((END - START))
 
           echo ""
-          echo "skopeo 退出码: $RC"
+          echo "skopeo 退出码: $RC  耗时: ${SECS}s"
           if [ "$RC" != "0" ]; then
-            echo "::error title=同步失败::有镜像同步失败，详情见上方日志与 Job Summary"
+            echo "::error title=同步失败::有镜像同步失败，具体原因见上方「↳ 原因」与 Job Summary"
             exit "$RC"
           fi
 
@@ -225,6 +219,7 @@ jobs:
           BJ_SWR_PROJECT_ID: ${{ secrets.BJ_SWR_PROJECT_ID }}
           SOURCE_REGION: ap-southeast-1
           TARGET_REGION: cn-north-4
+          RESULT_FILE: /tmp/dist-result-cn-north-4.json
         run: |
           DEST=${{ steps.parse_dest.outputs.destination }}
           NAMESPACE=$(echo "$DEST" | cut -d/ -f2)
@@ -245,6 +240,7 @@ jobs:
           SWR_PROJECT_ID: ${{ secrets.SWR_PROJECT_ID }}
           SOURCE_REGION: cn-north-4
           TARGET_REGION: cn-east-4
+          RESULT_FILE: /tmp/dist-result-cn-east-4.json
         run: |
           DEST=${{ steps.parse_dest.outputs.destination }}
           NAMESPACE=$(echo "$DEST" | cut -d/ -f2)
@@ -285,3 +281,21 @@ jobs:
           echo "全部目标: ${ALL}"
 
           SWR_DESTINATIONS="$ALL" python3 scripts/make_repo_public.py
+
+      # 最后统一汇总：各区域地址、状态与耗时。
+      # if: always() 保证即使前面的步骤失败也输出一份可读的结果表。
+      - name: Write job summary
+        if: always()
+        shell: bash
+        env:
+          ARCH: ${{ github.event.inputs.arch }}
+          SOURCE_IMAGE: ${{ github.event.inputs.source }}
+          DIST_DIR: /tmp
+          PUSH_RESULT: /tmp/push-result.json
+          IMAGES_FILE: images.yaml
+        run: |
+          START=$(cat /tmp/job-start 2>/dev/null || date +%s)
+          NOW=$(date +%s)
+          TOTAL_SECS=$((NOW - START))
+          echo "本次 job 同步耗时: ${TOTAL_SECS}s"
+          TOTAL_SECS="$TOTAL_SECS" python3 scripts/write_job_summary.py

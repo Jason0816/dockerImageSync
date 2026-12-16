@@ -363,14 +363,13 @@ function renderTargets() {
     const row = document.createElement('div');
     row.className = 'target-row';
 
-    const region = document.createElement('span');
-    region.className = 'target-region';
-    region.textContent = t.primary ? `${t.label}（主）` : t.label;
+    const head = document.createElement('div');
+    head.className = 'target-head';
 
-    const addr = document.createElement('span');
-    addr.className = 'target-addr';
-    addr.textContent = t.address;
-    addr.title = t.address;
+    const region = document.createElement('span');
+    region.className = t.primary ? 'target-region is-primary' : 'target-region';
+    region.textContent = t.primary ? `${t.label}（主）` : t.label;
+    region.title = t.registry || '';
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -382,7 +381,13 @@ function renderTargets() {
       setTimeout(() => { btn.textContent = '复制'; }, 1500);
     });
 
-    row.append(region, addr, btn);
+    head.append(region, btn);
+
+    const addr = document.createElement('code');
+    addr.className = 'target-addr';
+    addr.textContent = t.address || '(地址缺失)';
+
+    row.append(head, addr);
     box.appendChild(row);
   });
 

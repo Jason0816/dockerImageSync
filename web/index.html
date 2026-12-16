@@ -557,62 +557,105 @@
       background: #22c55e;
     }
 
-    /* 同步完成后的各区域地址列表 */
+    /* ===== 同步完成后的各区域地址 ===== */
     .targets-box {
-      margin-top: 0.7rem;
+      margin-top: 0.75rem;
       border: 1px solid var(--card-border);
-      border-radius: 10px;
+      border-radius: 12px;
       overflow: hidden;
       background: var(--card-bg);
     }
 
     .targets-head {
-      padding: 0.5rem 0.7rem;
-      font-size: 0.74rem;
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.55rem 0.8rem;
+      font-size: 0.73rem;
+      font-weight: 600;
       color: var(--text-soft);
       border-bottom: 1px solid var(--card-border);
       background: var(--locked-bg);
     }
 
+    .targets-head::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ok, #22c55e);
+    }
+
     .target-row {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.5rem 0.7rem;
+      padding: 0.62rem 0.8rem;
       border-top: 1px solid var(--card-border);
-      font-size: 0.76rem;
     }
 
     .target-row:first-of-type { border-top: none; }
 
-    .target-region {
-      flex: none;
-      min-width: 5.6em;
-      color: var(--text-soft);
+    .target-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
     }
 
-    .target-addr {
+    .target-region {
       flex: 1 1 auto;
       min-width: 0;
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.72rem;
+      font-size: 0.77rem;
+      font-weight: 600;
+      color: var(--text);
     }
 
-    .target-copy {
-      flex: none;
-      padding: 0.18rem 0.5rem;
+    /* 主区域用绿点标记 */
+    .target-region.is-primary::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin-right: 0.38rem;
+      border-radius: 50%;
+      background: #22c55e;
+      vertical-align: middle;
+    }
+
+    /* 关键：覆盖全局 button 的 width:100%，否则会撑满整行、把区域名挤成竖排 */
+    .targets-box .target-copy {
+      flex: 0 0 auto;
+      width: auto;
+      min-width: 3.4em;
+      min-height: 0;
+      padding: 0.2rem 0.55rem;
       font-size: 0.7rem;
+      font-weight: 500;
+      line-height: 1.5;
       border-radius: 6px;
       border: 1px solid var(--input-border);
       background: transparent;
       color: var(--text-soft);
       cursor: pointer;
+      transition: color 0.15s, border-color 0.15s, background 0.15s;
     }
 
-    .target-copy:hover { color: var(--text); border-color: var(--accent); }
+    .targets-box .target-copy:hover {
+      color: var(--accent-text);
+      border-color: var(--accent);
+      background: var(--accent-soft-bg);
+    }
+
+    .target-addr {
+      display: block;
+      margin-top: 0.22rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.71rem;
+      line-height: 1.5;
+      color: var(--dim);
+      word-break: break-all;
+    }
 
     .arch-chips.invalid {
       animation: chip-shake 0.4s ease;

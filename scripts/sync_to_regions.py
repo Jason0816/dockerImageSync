@@ -18,6 +18,7 @@
     1 失败（触发失败 / 等待超时）
 """
 
+import json
 import os
 import sys
 import time
@@ -29,6 +30,18 @@ REGION_PROJECT_ENV = {
     'cn-east-4': 'SWR_PROJECT_ID',
 }
 
+# 区域中文名与 registry 域名，用于结果文件与 Job Summary
+REGION_LABEL = {
+    'ap-southeast-1': '中国-香港',
+    'cn-north-4': '华北-北京四',
+    'cn-east-4': '华东二（芜湖）',
+}
+REGION_REGISTRY = {
+    'ap-southeast-1': 'swr.ap-southeast-1.myhuaweicloud.com',
+    'cn-north-4': 'swr.cn-north-4.myhuaweicloud.com',
+    'cn-east-4': 'swr.cn-east-4.myhuaweicloud.com',
+}
+
 # 轮询间隔与默认超时（秒）
 POLL_INTERVAL = 20
 DEFAULT_TIMEOUT = 1800
@@ -36,6 +49,18 @@ DEFAULT_TIMEOUT = 1800
 
 def log(msg):
     print(msg, flush=True)
+
+
+def write_result(payload):
+    """把结果写成 JSON，供 workflow 最后汇总成 Job Summary"""
+    path = os.environ.get('RESULT_FILE')
+    if not path:
+        return
+    try:
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+    except Exception as exc:  # noqa: BLE001
+        log('（写结果文件失败：%s）' % str(exc)[:120])
 
 
 def project_id_for(region):
@@ -124,13 +149,30 @@ def main():
         log('源与目标 region 相同，跳过')
         return 0
 
+    # 结果文件的基础信息（在可能提前返回的分支之前准备好）
+    address = '%s/%s/%s:%s' % (
+        REGION_REGISTRY.get(target_region, target_region), remote_ns, repository, tag)
+    base_result = {
+        'source_region': source_region,
+        'source_label': REGION_LABEL.get(source_region, source_region),
+        'target_region': target_region,
+        'target_label': REGION_LABEL.get(target_region, target_region),
+        'address': address,
+        'repository': repository,
+        'tag': tag,
+    }
+
     src_pid, src_env = project_id_for(source_region)
     dst_pid, dst_env = project_id_for(target_region)
     if not src_pid:
         log('缺少 %s（源 region %s 的 project_id），跳过' % (src_env, source_region))
+        write_result({**base_result, 'ok': False, 'secs': 0,
+                      'skipped': True, 'error': '缺少 %s' % src_env})
         return 0
     if not dst_pid:
         log('缺少 %s（目标 region %s 的 project_id），跳过' % (dst_env, target_region))
+        write_result({**base_result, 'ok': False, 'secs': 0,
+                      'skipped': True, 'error': '缺少 %s' % dst_env})
         return 0
 
     log('源 region   : %s' % source_region)
@@ -142,20 +184,25 @@ def main():
         from huaweicloudsdkcore.auth.credentials import BasicCredentials  # noqa: F401
     except ImportError as exc:
         log('华为云 SDK 未安装：%s' % exc)
+        write_result({**base_result, 'ok': False, 'secs': 0,
+                      'error': 'SDK 未安装: %s' % exc})
         return 2
 
     # 1) 触发同步
+    t0 = time.time()
     try:
         src_client = build_client(ak, sk, src_pid, source_region)
         trigger_sync(src_client, namespace, repository, tag, target_region, remote_ns)
         log('✅ 已提交同步任务：%s → %s' % (source_region, target_region))
     except Exception as exc:  # noqa: BLE001
         log('❌ 触发同步失败：%s' % str(exc)[:300])
+        write_result({**base_result, 'ok': False, 'secs': round(time.time() - t0, 1),
+                      'error': '触发失败: %s' % str(exc)[:200]})
         return 1
 
     # 2) 等待目标 region 出现该 tag
     dst_client = build_client(ak, sk, dst_pid, target_region)
-    started = time.time()
+    started = t0
     attempt = 0
     while True:
         attempt += 1
@@ -163,11 +210,14 @@ def main():
         if target_has_tag(dst_client, remote_ns, repository, tag):
             log('✅ 同步完成：%s 已出现 %s:%s（用时 %ds）'
                 % (target_region, repository, tag, int(elapsed)))
+            write_result({**base_result, 'ok': True, 'secs': round(elapsed, 1), 'error': ''})
             return 0
 
         if elapsed > timeout:
             log('❌ 等待超时：%ds 内 %s 未出现 %s:%s'
                 % (timeout, target_region, repository, tag))
+            write_result({**base_result, 'ok': False, 'secs': round(elapsed, 1),
+                          'error': '等待超时 %ds' % timeout})
             return 1
 
         log('    [%d] 等待中… %.0fs / %ds' % (attempt, elapsed, timeout))

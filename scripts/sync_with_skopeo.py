@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import time
+import json
 
 try:
     import yaml
@@ -35,6 +36,29 @@ except ImportError:
 
 DEFAULT_SKOPEO_IMAGE = 'quay.io/skopeo/stable:v1.25'
 ENV_PATTERN = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+
+# 把 skopeo 的原始报错翻译成能直接看懂的原因
+ERROR_HINTS = [
+    (('manifest unknown', 'not found', 'no such manifest'),
+     '源镜像或 tag 不存在（请确认地址与 tag）'),
+    (('unauthorized', 'authentication required', 'denied'),
+     '认证失败（检查源或目标仓库凭证）'),
+    (('connection refused', 'no such host', 'timeout', 'timed out'),
+     '网络连接失败或超时'),
+    (('no space left',),
+     '运行器磁盘空间不足'),
+    (('toomanyrequests', 'rate limit'),
+     '源仓库限流（请稍后重试或配置凭证）'),
+]
+
+
+def friendly_error(text):
+    """把底层报错归类成一句人话"""
+    low = (text or '').lower()
+    for keys, msg in ERROR_HINTS:
+        if any(k in low for k in keys):
+            return msg
+    return (text or '').strip()[:160] or '未知错误'
 
 
 def log(msg):
@@ -168,16 +192,21 @@ def run_one(idx, total, src, dst, arch, auth, skopeo_image, timeout):
         log('%s ❌ 失败（退出码 %d），耗时 %.0fs' % (tag, proc.returncode, elapsed))
         for line in tail:
             log('%s   | %s' % (tag, line[:200]))
+        raw_detail = tail[-1] if tail else ('exit %d' % proc.returncode)
+        hint = friendly_error(raw_detail)
+        if hint:
+            log('%s   ↳ 原因：%s' % (tag, hint))
         return {'src': src, 'dst': dst, 'ok': False, 'secs': elapsed,
-                'detail': tail[-1] if tail else ('exit %d' % proc.returncode)}
+                'detail': hint, 'raw': raw_detail}
     except subprocess.TimeoutExpired:
         elapsed = time.time() - t0
         log('%s ❌ 超时（%.0fs > %ds）' % (tag, elapsed, timeout))
         return {'src': src, 'dst': dst, 'ok': False, 'secs': elapsed,
-                'detail': 'timeout %ds' % timeout}
+                'detail': '任务超时（%d 秒）' % timeout, 'raw': 'timeout'}
     except Exception as exc:  # noqa: BLE001
         log('%s ❌ 异常：%s' % (tag, str(exc)[:200]))
-        return {'src': src, 'dst': dst, 'ok': False, 'secs': 0, 'detail': str(exc)[:200]}
+        return {'src': src, 'dst': dst, 'ok': False, 'secs': 0,
+                'detail': friendly_error(str(exc)), 'raw': str(exc)[:200]}
 
 
 def write_summary(results):
@@ -199,6 +228,41 @@ def write_summary(results):
                     fh.write('| `%s` | `%s` | %s |\n' % (r['src'], r['dst'], r['detail'][:120]))
     except Exception:
         pass
+
+
+def write_push_result(results, arch, total_secs):
+    """写主区域的结构化结果，供 write_job_summary.py 汇总。
+
+    含失败原因（已翻译成人话），避免 Job Summary 里只显示「退出码非 0」。
+    """
+    path = os.environ.get('PUSH_RESULT')
+    if not path:
+        return
+
+    ok = [r for r in results if r['ok']]
+    bad = [r for r in results if not r['ok']]
+    address = (ok[0]['dst'] if ok else (bad[0]['dst'] if bad else ''))
+
+    if bad:
+        reasons = '；'.join(sorted({r.get('detail') or '未知错误' for r in bad}))
+        error = '%d 个镜像失败：%s' % (len(bad), reasons)
+    else:
+        error = ''
+
+    try:
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({
+                'ok': not bad,
+                'secs': round(total_secs, 1),
+                'label': '中国-香港',
+                'address': address,
+                'arch': arch,
+                'error': error,
+                'total': len(results),
+                'failed': len(bad),
+            }, fh, ensure_ascii=False)
+    except Exception as exc:  # noqa: BLE001
+        log('（写主区域结果失败：%s）' % str(exc)[:120])
 
 
 def main():
@@ -252,6 +316,7 @@ def main():
     log('=' * 60)
 
     write_summary(results)
+    write_push_result(results, arch, total_secs)
     return 0 if not bad else 1
 
 
