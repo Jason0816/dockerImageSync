@@ -1,33 +1,100 @@
 /**
  * 前端逻辑 — 容器镜像同步
  *
+ * 只需填源镜像地址：目标路径由 Worker 按 SWR_REGISTRY + 组织自动推导。
+ * 进度会持久化到 localStorage：刷新页面后自动恢复上次同步状态，并保留最近记录。
  * 注意：此处不得出现任何 GitHub Token 或 SWR 凭证。
  */
 
-// ============================================================
-// 配置：部署时替换为 Worker 实际地址
-// 也可在页面加载前通过 <script>window.PROXY_URL = '...'</script> 覆盖
-// ============================================================
-const PROXY_URL = (window.PROXY_URL || 'https://your-worker.your-subdomain.workers.dev').replace(/\/$/, '');
+const IS_FILE_PROTOCOL = location.protocol === 'file:';
+const PROXY_URL = (typeof window.PROXY_URL === 'string' ? window.PROXY_URL : '').replace(/\/$/, '');
+const OPEN_HINT = '请通过服务地址打开页面（如 http://192.168.148.4:8787），不要直接双击本地 html 文件';
 
-const POLL_INTERVAL_MS = 8000;   // 轮询间隔
-const POLL_TIMEOUT_MS = 60 * 60 * 1000;  // 最长跟踪 60 分钟
+const POLL_INTERVAL_MS = 8000;
+const POLL_TIMEOUT_MS = 60 * 60 * 1000;
+const DEFAULT_TAG = 'latest';
+
+// Worker 不可达时用于展示预览
+const FALLBACK_REGISTRY = 'swr.cn-east-4.myhuaweicloud.com';
+const FALLBACK_ORG = 'ascend-sync';
+
+const LAST_RUN_KEY = 'imageSync.lastRun.v1';
+const HISTORY_KEY = 'imageSync.history.v1';
+const HISTORY_LIMIT = 10;
+const LAST_RUN_TTL_MS = 24 * 60 * 60 * 1000;
 
 // DOM
 const form = document.getElementById('syncForm');
 const sourceInput = document.getElementById('source');
-const destinationInput = document.getElementById('destination');
-const tagsInput = document.getElementById('tags');
+const orgInput = document.getElementById('org');
 const submitBtn = document.getElementById('submitBtn');
 const resultDiv = document.getElementById('result');
+const previewTarget = document.getElementById('previewTarget');
 const progressDiv = document.getElementById('progress');
 const statusBadge = document.getElementById('statusBadge');
 const stepList = document.getElementById('stepList');
 const runLink = document.getElementById('runLink');
 const progressTitle = document.getElementById('progressTitle');
+const historySection = document.getElementById('history');
+const historyList = document.getElementById('historyList');
+const clearHistoryBtn = document.getElementById('clearHistory');
 
+let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG };
 let pollTimer = null;
 let pollStartedAt = 0;
+
+/* ---------------- 本地持久化 ---------------- */
+
+function readJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* 忽略配额/隐私模式异常 */
+  }
+}
+
+function loadLastRun() {
+  const v = readJSON(LAST_RUN_KEY, null);
+  if (!v || !v.runId) return null;
+  if (!v.startedAt || Date.now() - v.startedAt > LAST_RUN_TTL_MS) {
+    try { localStorage.removeItem(LAST_RUN_KEY); } catch { /* ignore */ }
+    return null;
+  }
+  return v;
+}
+
+function saveLastRun(v) {
+  writeJSON(LAST_RUN_KEY, v);
+}
+
+function loadHistory() {
+  const v = readJSON(HISTORY_KEY, []);
+  return Array.isArray(v) ? v : [];
+}
+
+function saveHistory(list) {
+  writeJSON(HISTORY_KEY, list.slice(0, HISTORY_LIMIT));
+}
+
+function upsertHistory(entry) {
+  const list = loadHistory();
+  const idx = list.findIndex((e) => e.runId === entry.runId);
+  if (idx === -1) list.unshift(entry);
+  else list[idx] = { ...list[idx], ...entry };
+  saveHistory(list);
+  renderHistory();
+}
+
+/* ---------------- 渲染 ---------------- */
 
 function showResult(type, message) {
   resultDiv.className = type;
@@ -39,6 +106,34 @@ function setBadge(kind, text) {
   statusBadge.textContent = text;
 }
 
+function parseImage(source) {
+  let s = String(source || '').trim();
+  if (!s) return null;
+  const at = s.indexOf('@');
+  if (at !== -1) s = s.slice(0, at);
+  const slash = s.lastIndexOf('/');
+  const colon = s.lastIndexOf(':');
+  let tag = null;
+  if (colon > slash) {
+    tag = s.slice(colon + 1);
+    s = s.slice(0, colon);
+  }
+  const repo = s.split('/').filter(Boolean).pop();
+  if (!repo) return null;
+  return { repo, tag: tag || null };
+}
+
+function renderPreview() {
+  const parsed = parseImage(sourceInput.value);
+  if (!parsed) {
+    previewTarget.textContent = '填写源镜像地址后自动生成';
+    return;
+  }
+  const org = (orgInput.value || '').trim() || scrollInfo.defaultOrg;
+  const tag = parsed.tag || DEFAULT_TAG;
+  previewTarget.textContent = `${scrollInfo.registry}/${org}/${parsed.repo}:${tag}`;
+}
+
 const STEP_ICONS = {
   success: '✅',
   failure: '❌',
@@ -46,6 +141,13 @@ const STEP_ICONS = {
   skipped: '⏭️',
   in_progress: '🔄',
   queued: '⏳',
+};
+
+const HISTORY_ICONS = {
+  success: '✅',
+  failure: '❌',
+  cancelled: '⚪',
+  skipped: '⏭️',
 };
 
 function renderSteps(steps) {
@@ -68,6 +170,86 @@ function renderSteps(steps) {
   });
 }
 
+function fmtTime(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return '';
+  }
+}
+
+function statusWord(conclusion) {
+  if (conclusion === 'success') return '成功';
+  if (conclusion === 'failure') return '失败';
+  if (conclusion === 'cancelled') return '已取消';
+  if (conclusion === 'skipped') return '已跳过';
+  return '进行中';
+}
+
+function renderHistory() {
+  const list = loadHistory();
+  if (!list.length) {
+    historySection.style.display = 'none';
+    return;
+  }
+  historySection.style.display = 'block';
+  historyList.innerHTML = '';
+
+  list.forEach((entry) => {
+    const li = document.createElement('li');
+    if (entry.conclusion) li.className = entry.conclusion;
+
+    const icon = document.createElement('span');
+    icon.textContent = HISTORY_ICONS[entry.conclusion] || '🔄';
+
+    const dest = document.createElement('span');
+    dest.className = 'h-dest';
+    dest.textContent = entry.destination || entry.source || '未知镜像';
+
+    const meta = document.createElement('span');
+    meta.className = 'h-time';
+    meta.textContent = `${statusWord(entry.conclusion)} · ${fmtTime(entry.startedAt)}`;
+
+    li.append(icon, dest, meta);
+
+    if (entry.htmlUrl) {
+      const a = document.createElement('a');
+      a.href = entry.htmlUrl;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = '日志';
+      li.appendChild(a);
+    }
+
+    historyList.appendChild(li);
+  });
+}
+
+/* ---------------- 配置 / 进度 ---------------- */
+
+async function loadConfig() {
+  if (IS_FILE_PROTOCOL) {
+    renderPreview();
+    showResult('error', `❌ 当前是本地文件方式打开，无法调用同步服务。${OPEN_HINT}`);
+    return;
+  }
+  try {
+    const resp = await fetch(`${PROXY_URL}/api/config`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (data && data.ok) {
+      scrollInfo.registry = data.registry || FALLBACK_REGISTRY;
+      scrollInfo.defaultOrg = data.default_org || FALLBACK_ORG;
+      if (!orgInput.value.trim()) orgInput.value = scrollInfo.defaultOrg;
+      renderPreview();
+    }
+  } catch (err) {
+    renderPreview();
+    showResult('error', `❌ 无法连接同步服务（${PROXY_URL || location.origin}）：${err.message}`);
+  }
+}
+
 function stopPolling() {
   if (pollTimer) {
     clearTimeout(pollTimer);
@@ -87,7 +269,7 @@ function describeStatus(status, conclusion) {
   return { kind: 'queued', text: status || '处理中' };
 }
 
-async function pollStatus(runId, htmlUrl) {
+async function pollStatus(runId, htmlUrl, destination) {
   if (Date.now() - pollStartedAt > POLL_TIMEOUT_MS) {
     showResult('error', '跟踪超时，请点击下方链接前往 Actions 页面查看最终结果');
     stopPolling();
@@ -98,6 +280,14 @@ async function pollStatus(runId, htmlUrl) {
     const resp = await fetch(`${PROXY_URL}/api/status?id=${encodeURIComponent(runId)}`);
     const data = await resp.json();
 
+    if (resp.status === 404) {
+      // 运行已不存在（被清理）：清除本地记录
+      stopPolling();
+      try { localStorage.removeItem(LAST_RUN_KEY); } catch { /* ignore */ }
+      progressDiv.classList.remove('visible');
+      showResult('error', '找不到这次运行记录（可能已被 GitHub 清理），请重新触发同步。');
+      return;
+    }
     if (!resp.ok || !data.ok) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
@@ -118,62 +308,107 @@ async function pollStatus(runId, htmlUrl) {
       stopPolling();
       submitBtn.disabled = false;
       submitBtn.textContent = '开始同步';
+
+      upsertHistory({
+        runId,
+        destination,
+        htmlUrl: data.html_url || htmlUrl,
+        conclusion: data.conclusion,
+        finishedAt: Date.now(),
+      });
+      const savedRun = loadLastRun();
+      if (savedRun && savedRun.runId === runId) {
+        saveLastRun({ ...savedRun, conclusion: data.conclusion, htmlUrl: data.html_url || htmlUrl });
+      }
+
       if (data.conclusion === 'success') {
-        showResult('success', '✅ 同步完成！镜像已推送到华为云 SWR，可在 SWR 控制台查看。');
+        showResult('success', `✅ 同步完成！已推送到 ${destination || 'SWR'}，可在 SWR 控制台查看。`);
       } else if (data.conclusion === 'cancelled') {
         showResult('error', '⚠️ 同步已被取消。');
       } else {
-        showResult('error', `❌ 同步失败，请打开 GitHub Actions 查看日志。`);
+        showResult('error', '❌ 同步失败，请打开 GitHub Actions 查看日志。');
       }
       return;
     }
 
-    // 未完成，继续轮询
     showResult('loading', '正在同步，进度会自动更新…');
-    pollTimer = setTimeout(() => pollStatus(runId, data.html_url || htmlUrl), POLL_INTERVAL_MS);
+    pollTimer = setTimeout(() => pollStatus(runId, data.html_url || htmlUrl, destination), POLL_INTERVAL_MS);
   } catch (err) {
-    // 网络抖动：重试一次，避免误报
-    pollTimer = setTimeout(() => pollStatus(runId, htmlUrl), POLL_INTERVAL_MS * 2);
+    pollTimer = setTimeout(() => pollStatus(runId, htmlUrl, destination), POLL_INTERVAL_MS * 2);
     showResult('loading', `获取进度失败，稍后重试：${err.message}`);
   }
 }
 
-function startTracking(runId, htmlUrl) {
+function startTracking(runId, htmlUrl, destination) {
   stopPolling();
   pollStartedAt = Date.now();
   progressDiv.classList.add('visible');
   stepList.innerHTML = '';
   setBadge('queued', '排队中');
   progressTitle.textContent = '同步进度';
-  if (htmlUrl) {
-    runLink.href = htmlUrl;
-  }
+  if (htmlUrl) runLink.href = htmlUrl;
   runLink.style.display = htmlUrl ? 'inline-block' : 'none';
-  showResult('loading', '已触发同步，正在获取进度…');
-  pollStatus(runId, htmlUrl);
+  showResult('loading', destination ? `已触发同步：${destination}` : '已触发同步，正在获取进度…');
+  pollStatus(runId, htmlUrl, destination);
 }
+
+/** 刷新后恢复上次同步的进度 */
+async function restoreLastRun() {
+  const last = loadLastRun();
+  if (!last) return;
+
+  progressDiv.classList.add('visible');
+  stepList.innerHTML = '';
+  setBadge('queued', '查询中…');
+  progressTitle.textContent = '上次同步';
+  if (last.htmlUrl) {
+    runLink.href = last.htmlUrl;
+    runLink.style.display = 'inline-block';
+  }
+  if (last.destination) {
+    showResult('loading', `上次同步：${last.destination}`);
+  }
+
+  pollStartedAt = Date.now();
+  pollStatus(last.runId, last.htmlUrl, last.destination);
+}
+
+/* ---------------- 事件 ---------------- */
+
+sourceInput.addEventListener('input', renderPreview);
+orgInput.addEventListener('input', renderPreview);
+
+clearHistoryBtn.addEventListener('click', () => {
+  stopPolling();
+  try {
+    localStorage.removeItem(HISTORY_KEY);
+    localStorage.removeItem(LAST_RUN_KEY);
+  } catch { /* ignore */ }
+  renderHistory();
+  progressDiv.classList.remove('visible');
+  showResult('success', '已清空本地同步记录。');
+});
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   stopPolling();
 
+  if (IS_FILE_PROTOCOL) {
+    showResult('error', `❌ 无法触发同步：${OPEN_HINT}`);
+    return;
+  }
+
   const source = sourceInput.value.trim();
-  const destination = destinationInput.value.trim();
-  const tags = tagsInput.value.trim();
+  const org = orgInput.value.trim();
 
   if (!source) {
     showResult('error', '请输入源镜像地址');
     sourceInput.focus();
     return;
   }
-  if (!destination) {
-    showResult('error', '请输入目标镜像地址');
-    destinationInput.focus();
-    return;
-  }
-  if (!destination.includes('swr.')) {
-    showResult('error', '目标仓库仅支持华为云 SWR（地址需包含 swr. 域名）');
-    destinationInput.focus();
+  if (!parseImage(source)) {
+    showResult('error', '无法解析镜像地址，请检查格式');
+    sourceInput.focus();
     return;
   }
 
@@ -186,20 +421,30 @@ form.addEventListener('submit', async (e) => {
     const response = await fetch(`${PROXY_URL}/api/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, destination, tags }),
+      body: JSON.stringify({ source, org }),
     });
 
     const data = await response.json();
 
     if (response.ok && data.ok) {
+      progressDiv.classList.add('visible');
       if (data.run_id) {
-        startTracking(data.run_id, data.html_url);
+        const record = {
+          runId: data.run_id,
+          source,
+          destination: data.destination || '',
+          startedAt: Date.now(),
+          htmlUrl: data.html_url || '',
+          conclusion: null,
+        };
+        saveLastRun(record);
+        upsertHistory(record);
+        startTracking(data.run_id, data.html_url, data.destination);
         return;
       }
-      // 触发成功但未拿到 run_id
       submitBtn.disabled = false;
       submitBtn.textContent = '开始同步';
-      showResult('success', '✅ 已触发同步任务，请前往 GitHub Actions 页面查看执行进度。');
+      showResult('success', `✅ 已触发同步${data.destination ? `：${data.destination}` : ''}，请前往 GitHub Actions 页面查看执行进度。`);
       return;
     }
 
@@ -208,8 +453,14 @@ form.addEventListener('submit', async (e) => {
     submitBtn.disabled = false;
     submitBtn.textContent = '开始同步';
   } catch (err) {
-    showResult('error', `❌ 网络错误，请检查代理地址是否正确：${err.message}`);
+    showResult('error', `❌ 网络错误（请求 ${PROXY_URL || location.origin}/api/sync）：${err.message}`);
     submitBtn.disabled = false;
     submitBtn.textContent = '开始同步';
   }
 });
+
+/* ---------------- 初始化 ---------------- */
+
+renderHistory();
+loadConfig();
+restoreLastRun();
