@@ -40,6 +40,7 @@ const archSelect = document.getElementById('arch');
 const submitBtn = document.getElementById('submitBtn');
 const resultDiv = document.getElementById('result');
 const previewTarget = document.getElementById('previewTarget');
+const copyBtn = document.getElementById('copyBtn');
 const progressDiv = document.getElementById('progress');
 const statusBadge = document.getElementById('statusBadge');
 const stepList = document.getElementById('stepList');
@@ -153,7 +154,6 @@ function upsertHistory(entry) {
   if (idx === -1) list.unshift(entry);
   else list[idx] = { ...list[idx], ...entry };
   saveHistory(list);
-  renderHistory();
 }
 
 /* ---------------- 渲染 ---------------- */
@@ -249,44 +249,120 @@ function statusWord(conclusion) {
   return '进行中';
 }
 
+let historyMode = 'local'; // 'global' 读 GitHub 运行记录；'local' 回退到本地缓存
+let globalRuns = [];
+
+function buildHistoryItem({ icon, text, meta, url, copyText }) {
+  const li = document.createElement('li');
+
+  const iconEl = document.createElement('span');
+  iconEl.textContent = icon;
+
+  const textEl = document.createElement('span');
+  textEl.className = 'h-dest';
+  textEl.textContent = text;
+  textEl.title = text;
+
+  const metaEl = document.createElement('span');
+  metaEl.className = 'h-time';
+  metaEl.textContent = meta;
+
+  li.append(iconEl, textEl, metaEl);
+
+  if (copyText) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-btn sm';
+    btn.textContent = '复制';
+    btn.title = `复制：${copyText}`;
+    btn.addEventListener('click', async () => {
+      try {
+        const ok = await writeClipboard(copyText);
+        if (!ok) return;
+        btn.textContent = '✓';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = '复制';
+          btn.classList.remove('copied');
+        }, 1500);
+      } catch { /* ignore */ }
+    });
+    li.appendChild(btn);
+  }
+
+  if (url) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = '日志';
+    li.appendChild(a);
+  }
+
+  return li;
+}
+
+function globalRunDest(title) {
+  if (!title) return '';
+  const idx = title.indexOf('→');
+  return idx === -1 ? '' : title.slice(idx + 1).trim();
+}
+
 function renderHistory() {
-  const list = loadHistory();
-  if (!list.length) {
+  const entries = historyMode === 'global' ? globalRuns : loadHistory();
+  if (!entries.length) {
     historySection.style.display = 'none';
     return;
   }
   historySection.style.display = 'block';
   historyList.innerHTML = '';
 
-  list.forEach((entry) => {
-    const li = document.createElement('li');
-    if (entry.conclusion) li.className = entry.conclusion;
+  if (historyMode === 'global') {
+    entries.forEach((run) => {
+      const dest = globalRunDest(run.title);
+      const text = run.title || `运行 #${run.id}`;
+      historyList.appendChild(buildHistoryItem({
+        icon: HISTORY_ICONS[run.conclusion] || '🔄',
+        text,
+        meta: `${statusWord(run.conclusion)} · ${fmtTime(run.created_at)}`,
+        url: run.html_url,
+        copyText: dest,
+      }));
+    });
+    return;
+  }
 
-    const icon = document.createElement('span');
-    icon.textContent = HISTORY_ICONS[entry.conclusion] || '🔄';
-
-    const dest = document.createElement('span');
-    dest.className = 'h-dest';
-    dest.textContent = entry.destination || entry.source || '未知镜像';
-
-    const meta = document.createElement('span');
-    meta.className = 'h-time';
+  entries.forEach((entry) => {
     const archLabel = entry.arch ? `${entry.arch} · ` : '';
-    meta.textContent = `${archLabel}${statusWord(entry.conclusion)} · ${fmtTime(entry.startedAt)}`;
-
-    li.append(icon, dest, meta);
-
-    if (entry.htmlUrl) {
-      const a = document.createElement('a');
-      a.href = entry.htmlUrl;
-      a.target = '_blank';
-      a.rel = 'noopener';
-      a.textContent = '日志';
-      li.appendChild(a);
-    }
-
-    historyList.appendChild(li);
+    historyList.appendChild(buildHistoryItem({
+      icon: HISTORY_ICONS[entry.conclusion] || '🔄',
+      text: entry.destination || entry.source || '未知镜像',
+      meta: `${archLabel}${statusWord(entry.conclusion)} · ${fmtTime(entry.startedAt)}`,
+      url: entry.htmlUrl,
+      copyText: entry.destination || '',
+    }));
   });
+}
+
+/** 拉取全局运行记录（失败则回退本地缓存） */
+async function refreshHistory() {
+  if (!getToken()) {
+    historyMode = 'local';
+    renderHistory();
+    return;
+  }
+  try {
+    const resp = await apiFetch('/api/runs?limit=15');
+    if (resp.status === 401) return;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || 'bad response');
+    globalRuns = data.runs || [];
+    historyMode = 'global';
+  } catch {
+    historyMode = 'local';
+  }
+  renderHistory();
 }
 
 /* ---------------- 配置 / 进度 ---------------- */
@@ -384,6 +460,7 @@ async function pollStatus(runId, htmlUrl, destination) {
         conclusion: data.conclusion,
         finishedAt: Date.now(),
       });
+      refreshHistory();
       const savedRun = loadLastRun();
       if (savedRun && savedRun.runId === runId) {
         saveLastRun({ ...savedRun, conclusion: data.conclusion, htmlUrl: data.html_url || htmlUrl });
@@ -446,6 +523,68 @@ async function restoreLastRun() {
 sourceInput.addEventListener('input', renderPreview);
 orgInput.addEventListener('input', renderPreview);
 
+/* ---------------- 复制镜像地址 ---------------- */
+
+let copyResetTimer = null;
+
+function currentTargetText() {
+  const text = (previewTarget.textContent || '').trim();
+  // 还没有生成真实地址时（占位文案）不复制
+  return text.startsWith('填写') ? '' : text;
+}
+
+async function writeClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
+  // 非安全上下文（http）回退方案
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-1000px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+if (copyBtn) {
+  copyBtn.addEventListener('click', async () => {
+    const text = currentTargetText();
+    if (!text) {
+      showResult('error', '请先填写源镜像地址');
+      sourceInput.focus();
+      return;
+    }
+
+    try {
+      const ok = await writeClipboard(text);
+      if (!ok) {
+        showResult('error', `复制失败，请手动选中复制：${text}`);
+        return;
+      }
+      copyBtn.textContent = '已复制 ✓';
+      copyBtn.classList.add('copied');
+      if (copyResetTimer) clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        copyBtn.textContent = '复制';
+        copyBtn.classList.remove('copied');
+      }, 1500);
+    } catch (err) {
+      showResult('error', `复制失败：${err.message}`);
+    }
+  });
+}
+
 loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
 
@@ -477,6 +616,7 @@ loginForm.addEventListener('submit', async (e) => {
       passwordInput.value = '';
       showApp();
       await loadConfig();
+      refreshHistory();
       restoreLastRun();
     } else {
       setLoginMsg(data.error || `登录失败 (HTTP ${resp.status})`);
@@ -568,6 +708,8 @@ form.addEventListener('submit', async (e) => {
         saveLastRun(record);
         upsertHistory(record);
         startTracking(data.run_id, data.html_url, data.destination);
+        // 新 run 出现在全局列表里通常有几秒延迟
+        setTimeout(() => refreshHistory(), 6000);
         return;
       }
       submitBtn.disabled = false;
@@ -604,6 +746,7 @@ async function boot() {
       if (resp.ok) {
         showApp();
         await loadConfig();
+        refreshHistory();
         restoreLastRun();
         return;
       }
