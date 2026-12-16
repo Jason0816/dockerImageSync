@@ -5,3 +5,5 @@ local/
 *.log
 __pycache__/
 *.pyc
+# 博客草稿，不入库
+blog/
