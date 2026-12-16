@@ -8,7 +8,9 @@
 
 把 Docker Hub / quay.io 的镜像同步到**华为云 SWR** 的轻量工具：填一个镜像地址，自动触发 GitHub Actions 完成拉取与推送，页面实时显示进度。
 
-没有常驻服务器，全部跑在 GitHub Actions 与 Cloudflare Workers 的免费额度内。
+> **关键设计**：主区域固定 **中国-香港**（实测跨境上传 20 – 28 MB/s），再由 SWR 服务端复制分发到北京四 / 华东二。服务器始终从**同区域 SWR** 内网拉取。
+>
+> 没有常驻服务器，全部跑在 GitHub Actions 与 Cloudflare Workers 的免费额度内。
 
 ---
 
@@ -93,14 +95,16 @@
    - `docker.io/library/nginx:1.25.3`
    - `quay.io/prometheus/node-exporter:v1.7.0`
 3. **选择目标架构**（必填）：见 [选择目标架构](#选择目标架构)
-4. 确认「将同步至」预览行里的目标地址正确（组织名默认锁定）
-5. 决定是否开启「公开镜像」（默认开启）
-6. 点「开始同步」，页面实时显示进度
+4. （可选）**勾选分发区域**：需要在**北京四**或**华东二**拉取时勾选；只要镜像落在香港就留空。详见 [目标区域与分发](#目标区域与分发)
+5. 确认「将同步至」预览行：每个目标区域各有一个复制按钮（至少包含主区域中国-香港），点按钮复制对应区域地址；组织名默认锁定
+6. 决定是否开启「公开镜像」（默认开启）
+7. 点「开始同步」，页面实时显示进度
+8. 同步完成后，页面底部列出**每个区域各自的地址**，复制对应区域那一条即可
 
 同步成功后即可拉取：
 
 ```bash
-docker pull swr.cn-east-4.myhuaweicloud.com/ascend-sync/nginx:1.25.3
+docker pull swr.ap-southeast-1.myhuaweicloud.com/ascend-sync/nginx:1.25.3
 ```
 
 ### 地址规则
@@ -112,7 +116,7 @@ docker pull swr.cn-east-4.myhuaweicloud.com/ascend-sync/nginx:1.25.3
 | `quay.io/ascend/cann:8.5.0` | `<registry>/<org>/cann:8.5.0`（仓库名取最后一段） |
 | 任意镜像 + 解锁后填 `my-org` | `<registry>/my-org/<repo>:<tag>` |
 
-`<registry>` 与默认 `<org>` 由部署者配置，默认分别是 `swr.cn-east-4.myhuaweicloud.com` 和 `ascend-sync`。
+`<registry>` 与默认 `<org>` 由部署者配置，默认分别是 `swr.ap-southeast-1.myhuaweicloud.com`（中国-香港）和 `ascend-sync`。
 
 > **常见坑**：只写 `cann:8.3.rc1` 会被当成 Docker Hub 官方镜像 `docker.io/library/cann`，而它其实在 `quay.io/ascend/cann`。页面检测到"没写 registry"时会给出提示。
 
@@ -129,7 +133,7 @@ docker pull swr.cn-east-4.myhuaweicloud.com/ascend-sync/nginx:1.25.3
 |:---:|:---:|
 | ![亮色主题](docs/preview-light.png) | ![暗色主题](docs/preview-dark.png) |
 
-左侧是全局同步历史：支持搜索、日期分组、状态图标、耗时与架构、复制镜像名；右侧是新建同步表单，目标组织默认锁定，**目标架构必选**。
+左侧是全局同步历史：支持搜索、日期分组、状态图标、耗时与架构；同步完成后每条记录会显示**香港 / 北京四 / 华东二**三个区域按钮，点哪个复制哪个（该区域没同步成功时按钮置灰）。右侧是新建同步表单：主区域固定中国-香港，可勾选分发到北京四 / 华东二，「将同步至」预览行以区域按钮展示（点击复制对应区域地址），目标组织默认锁定，**目标架构必选**。
 
 同步进度在右侧抽屉中展示；关闭抽屉后表单下方会出现「正在同步… · 查看进度」状态条，点击可重新打开。
 
@@ -137,22 +141,47 @@ docker pull swr.cn-east-4.myhuaweicloud.com/ascend-sync/nginx:1.25.3
 
 ## 工作原理
 
-```text
-浏览器（静态页面 + 口令登录）
-   │  POST /api/sync { source, org, arch, distribute, public }
-   ▼
-Cloudflare Worker ── D1（历史索引 + 各区域状态）
-   │  POST /repos/{repo}/actions/workflows/sync-images.yml/dispatches
-   ▼
-GitHub Actions（skopeo 执行）
-   │  1. 根据 inputs 生成 images.yaml
-   │  2. skopeo 拉取 + 推送到主区域（中国-香港），按平台裁剪架构
-   │  3. 调 SWR 手动同步 API 分发：香港 → 北京四 → 华东二
-   │  4. 各区域仓库设为公开
-   │  5. 写 Job Summary，并把各区域结果回报给 Worker
-   ▼
-华为云 SWR（香港 / 北京四 / 华东二）  ←── skopeo ──→  Docker Hub / quay.io
+```mermaid
+flowchart LR
+    subgraph CN["境内"]
+        U["开发者浏览器"]
+        SE["昇腾服务器<br/>华东二"]
+        SB["昇腾服务器<br/>北京四"]
+    end
+
+    subgraph CF["Cloudflare 边缘"]
+        W["Worker<br/>鉴权 · 校验 · 推导目标 · 触发"]
+    end
+
+    subgraph OUT["境外"]
+        A["GitHub Actions<br/>skopeo"]
+        R[("quay.io / Docker Hub")]
+    end
+
+    subgraph HW["华为云 SWR"]
+        HK[("中国-香港<br/>主区域")]
+        BJ[("华北-北京四")]
+        EZ[("华东二 · 芜湖")]
+    end
+
+    U -->|"填地址 / 看进度"| W
+    W -->|"dispatch 工作流"| A
+    W -.->|"查询运行状态"| A
+    A -->|"跨境拉取 40+ MB/s"| R
+    A -->|"跨境上传 20+ MB/s"| HK
+    HK -->|"SWR 服务端复制"| BJ
+    BJ -->|"SWR 服务端复制"| EZ
+    EZ -->|"内网 pull，10 秒级"| SE
+    BJ -->|"内网 pull，10 秒级"| SB
 ```
+
+整条链路分三段，**只有第一段是跨境的**：
+
+| 段 | 路径 | 谁在跑 | 实测速度 |
+|---|---|---|---|
+| ① | quay.io → GitHub runner | skopeo 拉取 | 40 – 60 MB/s |
+| ② | runner → 中国-香港 SWR | skopeo 推送（唯一跨境上传） | 20 – 28 MB/s |
+| ③ | 香港 → 北京四 → 华东二 | SWR 服务端复制（走华为云内部） | 一跳 20 – 170 秒 |
 
 **为什么主区域固定香港**
 
@@ -265,14 +294,17 @@ uname -m        # x86_64 → amd64；aarch64 → arm64
 ### 1. 准备华为云 SWR
 
 1. **创建组织**：SWR 控制台 → 组织管理 → 创建组织（例如 `ascend-sync`）
-2. **长期登录指令**：SWR 控制台 → 系统管理 → 长期有效登录指令 → 生成，记下：
-   - 用户名（形如 `cn-east-4@XXXXXXXX`）→ `SWR_USERNAME`
-   - 密钥 → `SWR_PASSWORD`
+2. **长期登录指令（中国-香港）**：SWR 控制台切到**中国-香港**区域 → 系统管理 → 长期有效登录指令 → 生成，记下：
+   - 用户名（形如 `ap-southeast-1@XXXXXXXX`）→ `HK_SWR_USERNAME`
+   - 密钥 → `HK_SWR_PASSWORD`
 
    > 不要用 24 小时临时登录指令，凭证过期后同步会失败。
 
-3. **访问密钥（AK/SK）**：控制台 → 我的凭证 → 访问密钥 → `SWR_AK` / `SWR_SK`
-4. **项目 ID**：控制台 → 我的凭证 → 项目列表 → 找到 `cn-east-4` 对应行 → `SWR_PROJECT_ID`
+3. **访问密钥（AK/SK）**：控制台 → 我的凭证 → 访问密钥 → `SWR_AK` / `SWR_SK`（账号级，各区域通用）
+4. **项目 ID**（控制台 → 我的凭证 → 项目列表）：
+   - 中国-香港（`ap-southeast-1`）→ `HK_SWR_PROJECT_ID`
+   - 华北-北京四（`cn-north-4`）→ `BJ_SWR_PROJECT_ID`（勾选分发时需要）
+   - 华东二（`cn-east-4`）→ `SWR_PROJECT_ID`（勾选分发时需要）
 
 ### 2. 准备 GitHub 仓库与 Secrets
 
@@ -280,18 +312,33 @@ Fork 或克隆本仓库，推送到自己的仓库。
 
 **Actions Secrets**（Settings → Secrets and variables → Actions）：
 
-| Secret | 必填 | 用途 |
+**必需**（同步到主区域中国-香港 + 区域结果回传）：
+
+| Secret | 用途 |
+|---|---|
+| `HK_SWR_USERNAME` | 主区域（中国-香港）SWR 长期登录用户名 |
+| `HK_SWR_PASSWORD` | 同上，长期登录密钥 |
+| `SWR_AK` / `SWR_SK` | 华为云访问密钥；「设为公开」与跨区域分发都靠它 |
+| `HK_SWR_PROJECT_ID` | 中国-香港的 project ID |
+| `REPORT_TOKEN` | 工作流回传各区域结果到 Worker 的令牌；**与 Worker 侧的 `REPORT_TOKEN` 必须同名同值** |
+
+**按需**（勾选了对应分发目标才需要）：
+
+| Secret | 何时需要 | 用途 |
 |---|---|---|
-| `SWR_USERNAME` | ✅ | SWR 长期登录用户名（`docker login` 用） |
-| `SWR_PASSWORD` | ✅ | SWR 长期登录密钥 |
-| `SWR_AK` | ✅ | 调用 SWR API 把仓库设为公开 |
-| `SWR_SK` | ✅ | 同上 |
-| `SWR_PROJECT_ID` | ✅ | `cn-east-4` 项目 ID |
-| `SOURCE_DOCKERHUB_USER` / `SOURCE_DOCKERHUB_PASS` | ⬜ | 私有镜像或规避匿名限流（推荐配只读 Token） |
-| `SOURCE_QUAY_USER` / `SOURCE_QUAY_PASS` | ⬜ | 私有 Quay 镜像 / 规避限流 |
-| `SOURCE_GHCR_USER` / `SOURCE_GHCR_PASS` | ⬜ | ghcr.io 只读凭证；**匿名拉取限速严重，GB 级镜像建议配置** |
+| `BJ_SWR_PROJECT_ID` | 分发到北京四 | 华北-北京四 project ID |
+| `SWR_PROJECT_ID` | 分发到华东二 | 华东二（芜湖）project ID |
+
+**可选**（私有镜像或规避限流）：
+
+| Secret | 用途 |
+|---|---|
+| `SOURCE_DOCKERHUB_USER` / `SOURCE_DOCKERHUB_PASS` | Docker Hub 私有镜像或规避匿名限流（推荐配只读 Token） |
+| `SOURCE_QUAY_USER` / `SOURCE_QUAY_PASS` | Quay 私有镜像 / 规避限流 |
+| `SOURCE_GHCR_USER` / `SOURCE_GHCR_PASS` | ghcr.io 只读凭证；**匿名拉取限速严重，GB 级镜像建议配置** |
 
 > 未配置 `SWR_AK/SK/PROJECT_ID` 时，「设为公开」步骤会跳过，不影响同步。
+> 跨区域分发走 SWR 服务端复制，runner 只需要主区域的 docker 凭证（`HK_SWR_*`），不需要目标区域的登录凭证。
 
 **GitHub Token**（给 Worker 用）：Fine-grained Token，权限如下：
 
@@ -332,9 +379,10 @@ npx wrangler@latest secret put ADMIN_PASSWORD   # 可选：管理员口令（可
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `SWR_REGISTRY` | `swr.cn-east-4.myhuaweicloud.com` | 目标 Registry |
+| `SWR_REGION` | `ap-southeast-1` | 主区域（中国-香港） |
 | `SWR_ORG` | `ascend-sync` | 默认组织 |
 | `ALLOWED_ORIGIN` | `*` | 前后端分域部署时限定前端域名 |
+| `REPORT_TOKEN` | 无 | 与 GitHub Secret 同名同值，工作流回报区域结果时校验 |
 
 部署完成后会输出访问地址，形如 `https://image-sync-proxy.<子域>.workers.dev`。
 
@@ -388,7 +436,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker>/api/config
 **GitHub 侧**
 
 - [ ] 仓库已推送，`.github/workflows/sync-images.yml` 在 `main` 分支
-- [ ] Actions Secrets：`SWR_USERNAME`、`SWR_PASSWORD`、`SWR_AK`、`SWR_SK`、`SWR_PROJECT_ID`
+- [ ] Actions Secrets（必需）：`HK_SWR_USERNAME`、`HK_SWR_PASSWORD`、`HK_SWR_PROJECT_ID`、`SWR_AK`、`SWR_SK`、`REPORT_TOKEN`
+- [ ] Actions Secrets（按需分发）：`BJ_SWR_PROJECT_ID`（北京四）、`SWR_PROJECT_ID`（华东二）
 - [ ] （推荐）`SOURCE_DOCKERHUB_USER/PASS`、`SOURCE_QUAY_USER/PASS`
 - [ ] Fine-grained PAT 具备 `Actions` / `Contents` / `Workflows` 读写
 
@@ -397,7 +446,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker>/api/config
 - [ ] 目标组织已创建
 - [ ] 使用的是**长期有效**登录指令（不是 24 小时临时指令）
 - [ ] IAM 用户对 SWR 有写权限（否则「设为公开」失败）
-- [ ] `auth.yaml` 的 key 与 `SWR_REGISTRY` 逐字一致
+- [ ] `auth.yaml` 的 key 与主区域 host 逐字一致（默认 `swr.ap-southeast-1.myhuaweicloud.com`）
 
 **Cloudflare 侧**
 
@@ -428,7 +477,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker>/api/config
 | `tags` | ⬜ | 逗号分隔 tag；留空＝按源地址 tag（无 tag 则全量）；`all` 强制全量 |
 | `arch` | ⬜ | `amd64` / `arm64` / `all`，**网页上必选无默认值**；不传时工作流回落到 `amd64` |
 | `public` | ⬜ | 同步后是否设为公开，默认 `true` |
-| `proc` | ⬜ | 并发任务数，默认 `6`（SKOPEO 按镜像并发，单个镜像内部再按层并行） |
+| `proc` | ⬜ | 并发任务数，默认 `6`（skopeo 按镜像并发，单个镜像内部再按层并行） |
 | `stall_timeout` | ⬜ | 无进展判定阈值（分钟），默认 `30`。**按网络增量判定**，不是按日志 |
 | `distribute_regions` | ⬜ | 分发目标，逗号分隔：`cn-north-4`（北京四）/ `cn-east-4`（华东二）。留空只推香港 |
 | `region` | ⬜ | 主区域标识，仅用于日志 |
@@ -508,11 +557,6 @@ swr.ap-southeast-1.myhuaweicloud.com:
   username: ${HK_SWR_USERNAME}
   password: ${HK_SWR_PASSWORD}
 
-# 华东二（芜湖）
-swr.cn-east-4.myhuaweicloud.com:
-  username: ${SWR_USERNAME}
-  password: ${SWR_PASSWORD}
-
 docker.io:
   username: ${SOURCE_DOCKERHUB_USER}
   password: ${SOURCE_DOCKERHUB_PASS}
@@ -524,8 +568,8 @@ ghcr.io:
   password: ${SOURCE_GHCR_PASS}
 ```
 
-> **每个要推送的区域都要有一段**，key 与目标地址的 hostname 逐字一致；缺哪段就认证失败。
-> 注意：跨区域分发（香港→北京四→华东二）由 SWR 服务端完成，不需要 runner 持有目标区域的 docker 凭证，只有主区域（香港）需要。
+> **只需要主区域（中国-香港）这一段**，key 与目标地址的 hostname 逐字一致。
+> 跨区域分发（香港→北京四→华东二）由 SWR 服务端完成，不需要 runner 持有目标区域的 docker 凭证。
 
 **关于 ghcr.io 凭证**：GitHub Container Registry 对**匿名拉取**有较严格的限速，拉取 GB 级镜像时会非常慢（实测匿名约 1.6 MB/s）。配置只读凭证后实测提升到约 7.5 MB/s：
 
@@ -554,8 +598,8 @@ ghcr.io:
 | `POST` | `/api/login` | `{password}` → `{ok, token, expires_at, role}` |
 | `GET` | `/api/session` | 校验令牌 → `{ok, role, adminEnabled}` |
 | `GET` | `/api/support` | **无需鉴权**：返回 `{ok, contact, channel}`，仅用于展示联系方式 |
-| `GET` | `/api/config` | registry / 默认组织（`default_arch` 仅供展示，前端不会自动选中） |
-| `POST` | `/api/sync` | `{source, org?, arch?, public?}` → `{ok, run_id, html_url, destination}` |
+| `GET` | `/api/config` | `registry`、`default_org`、`default_region`、`primary_region`、`regions[]`、`distribute_regions[]`（`default_arch` 仅供展示，前端不会自动选中） |
+| `POST` | `/api/sync` | `{source, org?, arch?, region?, distribute?, public?}` → `{ok, run_id, html_url, destination, distribute_regions, targets[]}` |
 | `GET` | `/api/status?id=` | 运行状态与步骤列表；完成时回写 D1 |
 | `GET` | `/api/runs?limit=15` | 最近运行（标题含源 / 目标镜像） |
 | `GET` | `/api/search?q=&limit=50&includeDeleted=1` | 查询 D1 索引；`includeDeleted` 仅管理员生效 |
@@ -563,6 +607,7 @@ ghcr.io:
 | `GET` | `/api/synced?destination=&arch=` | 查询该目标地址是否已成功同步过；单架构查询会命中曾被 `all` 覆盖的记录 |
 | `DELETE` | `/api/runs/:id` | **管理员**：删除运行（含日志），D1 标记软删除 |
 | `POST` | `/api/runs/bulk-delete` | **管理员**：`{ids:[...]}`，上限 50 条 |
+| `POST` | `/api/report` | **工作流专用**：`{runId, regions:[{id, ok, secs}]}`，要求头 `X-Report-Token` 与环境变量 `REPORT_TOKEN` 一致；写入 D1 的 `region_status` |
 
 错误响应统一为 `{ "error": "..." }`，状态码 `400 / 401 / 403 / 404 / 405 / 500 / 501 / 502`。
 
@@ -681,8 +726,13 @@ Token 没有 D1 权限。在 Cloudflare API Token 里给 Account 增加 `D1: Edi
 ├── images.yaml                         # 默认同步规则（运行时被覆盖）
 ├── CONTRIBUTING.md                     # 提交信息与验证规范
 ├── scripts/
+│   ├── sync_with_skopeo.py             # 用 skopeo 执行拉取与推送
+│   ├── run_with_watchdog.sh            # 无进展看门狗（监控网络增量）
+│   ├── sync_to_regions.py              # SWR 跨区域分发（香港→北京四→华东二）
 │   ├── make_repo_public.py             # 同步后把 SWR 仓库设为公开
-│   └── classify_sync_failure.py        # 失败日志 → 中文归类 + Job Summary
+│   ├── report_results.py               # 各区域结果回传 Worker
+│   ├── write_job_summary.py            # Job Summary 汇总
+│   └── diagnose_network.py             # 链路测速（可选诊断）
 ├── worker/
 │   ├── index.js                        # Worker：鉴权 + 触发 + 查询 + 删除
 │   ├── wrangler.toml                   # Worker 配置（静态资源 + D1 绑定）

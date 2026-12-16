@@ -160,8 +160,6 @@ jobs:
       - name: Run skopeo sync
         shell: bash
         env:
-          SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
-          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
           HK_SWR_USERNAME: ${{ secrets.HK_SWR_USERNAME }}
           HK_SWR_PASSWORD: ${{ secrets.HK_SWR_PASSWORD }}
           SOURCE_DOCKERHUB_USER: ${{ secrets.SOURCE_DOCKERHUB_USER }}
