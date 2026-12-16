@@ -1188,7 +1188,44 @@
       font-size: 0.7rem;
     }
 
-    .hist-actions { display: flex; gap: 0.5rem; margin-top: 0.3rem; }
+    .hist-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.32rem;
+      margin-top: 0.32rem;
+    }
+
+    /* 区域徽章：比普通 mini-btn 更紧凑，点击即复制该区域地址 */
+    .region-mini {
+      padding: 0.08rem 0.4rem;
+      font-size: 0.64rem;
+      letter-spacing: 0;
+    }
+
+    .region-mini.copied {
+      border-color: var(--ok-border, var(--accent-soft-border));
+      background: var(--ok-bg, var(--accent-soft-bg));
+      color: var(--ok-text, var(--accent-text));
+    }
+
+    /* 同步未完成（排队/进行中/失败/取消）时，地址不可复制 */
+    .hist-actions .mini-btn.not-ready,
+    .hist-actions .mini-btn:disabled {
+      opacity: 1;
+      cursor: not-allowed;
+      border-color: var(--input-border);
+      background: transparent;
+      color: var(--dim);
+      box-shadow: none;
+    }
+
+    .hist-actions .mini-btn.not-ready:hover,
+    .hist-actions .mini-btn:disabled:hover {
+      border-color: var(--input-border);
+      background: transparent;
+      color: var(--dim);
+    }
 
     .mini-btn {
       width: auto;

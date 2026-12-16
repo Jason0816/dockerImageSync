@@ -224,13 +224,15 @@ function splitDestination(destination) {
 }
 
 /** 触发成功后写入一条（幂等：同一 run_id 重复写入则更新） */
-async function recordSyncStart(env, { runId, source, destination, arch, createdAt }) {
+async function recordSyncStart(env, { runId, source, destination, arch, createdAt, regions }) {
   if (!env.DB || !runId) return;
   const { registry, org, repo, tag } = splitDestination(destination);
+  // regions 存本次实际同步到的区域（含主区域），逗号分隔；旧数据为 NULL
+  const regionText = Array.isArray(regions) && regions.length ? regions.join(',') : null;
   try {
     await env.DB.prepare(
-      `INSERT INTO syncs (run_id, source, destination, registry, org, repo, tag, arch, conclusion, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
+      `INSERT INTO syncs (run_id, source, destination, registry, org, repo, tag, arch, conclusion, created_at, regions)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10)
        ON CONFLICT(run_id) DO UPDATE SET
          source = excluded.source,
          destination = excluded.destination,
@@ -238,8 +240,9 @@ async function recordSyncStart(env, { runId, source, destination, arch, createdA
          org = excluded.org,
          repo = excluded.repo,
          tag = excluded.tag,
-         arch = excluded.arch`
-    ).bind(runId, source, destination, registry, org, repo, tag, arch, createdAt).run();
+         arch = excluded.arch,
+         regions = COALESCE(excluded.regions, syncs.regions)`
+    ).bind(runId, source, destination, registry, org, repo, tag, arch, createdAt, regionText).run();
   } catch (err) {
     console.error('recordSyncStart failed:', err && err.message);
   }
@@ -424,7 +427,7 @@ async function handleSearch(env, url, { isAdmin = false } = {}) {
 
   try {
     const stmt = env.DB.prepare(
-      `SELECT run_id, source, destination, arch, conclusion, duration_seconds, created_at, deleted_at
+      `SELECT run_id, source, destination, arch, conclusion, duration_seconds, created_at, deleted_at, regions
          FROM syncs
         WHERE (source LIKE ?1 OR destination LIKE ?1 OR repo LIKE ?1 OR tag LIKE ?1 OR arch LIKE ?1)
           ${deletedFilter}
@@ -452,6 +455,7 @@ async function handleSearch(env, url, { isAdmin = false } = {}) {
         duration_seconds: r.duration_seconds,
         created_at: r.created_at,
         deleted_at: r.deleted_at || null,
+        regions: r.regions ? String(r.regions).split(',').map((s) => s.trim()).filter(Boolean) : [],
         html_url: `https://github.com/${env.GITHUB_REPO}/actions/runs/${r.run_id}`,
         title: `Sync ${r.source} → ${r.destination}${r.arch === 'all' ? ' [amd64+arm64]' : r.arch ? ` [${r.arch}]` : ''}`,
       })),
@@ -591,14 +595,17 @@ function parseImage(source) {
 const REGION_PRESETS = {
   'cn-east-4': {
     label: '华东二（芜湖）',
+    short: '华东二',
     registry: 'swr.cn-east-4.myhuaweicloud.com',
   },
   'ap-southeast-1': {
     label: '中国-香港',
+    short: '香港',
     registry: 'swr.ap-southeast-1.myhuaweicloud.com',
   },
   'cn-north-4': {
     label: '华北-北京四',
+    short: '北京四',
     registry: 'swr.cn-north-4.myhuaweicloud.com',
   },
 };
@@ -767,6 +774,7 @@ async function handleConfig(env) {
       .map((id) => ({
         id,
         label: REGION_PRESETS[id].label,
+        short: REGION_PRESETS[id].short || REGION_PRESETS[id].label,
         registry: REGION_PRESETS[id].registry,
         via: DISTRIBUTE_VIA[id] || null,
         // 中转节点的中文名，前端直接展示，避免出现 cn-north-4 这类裸 id
@@ -777,6 +785,7 @@ async function handleConfig(env) {
     regions: Object.entries(REGION_PRESETS).map(([id, cfg]) => ({
       id,
       label: cfg.label,
+      short: cfg.short || cfg.label,
       registry: cfg.registry,
     })),
   });
@@ -902,6 +911,8 @@ async function handleSync(request, env) {
             destination: target.destination,
             arch: archValue,
             createdAt: run.created_at || new Date().toISOString(),
+            // 主区域 + 分发区域，供历史列表展示各区域可复制的地址
+            regions: [target.region, ...distributeList].filter(Boolean),
           });
           return jsonResponse(env, {
             ok: true,
@@ -1024,6 +1035,24 @@ async function handleRuns(env, url) {
           r.status === 'completed' ? r.updated_at : new Date(now).toISOString()),
         html_url: r.html_url,
       }));
+
+    // 从 D1 补充「这次同步到了哪些区域」，供前端渲染可复制的区域地址
+    if (env.DB && runs.length) {
+      try {
+        const ids = runs.map((r) => r.id);
+        const placeholders = ids.map((_, i) => `?${i + 1}`).join(',');
+        const { results } = await env.DB.prepare(
+          `SELECT run_id, regions FROM syncs WHERE run_id IN (${placeholders})`
+        ).bind(...ids).all();
+        const map = new Map((results || []).map((row) => [String(row.run_id), row.regions || '']));
+        for (const item of runs) {
+          const raw = map.get(String(item.id)) || '';
+          item.regions = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        }
+      } catch (err) {
+        console.error('runs regions lookup failed:', err && err.message);
+      }
+    }
 
     return jsonResponse(env, { ok: true, runs });
   } catch (err) {

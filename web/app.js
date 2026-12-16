@@ -471,6 +471,7 @@ function setArch(value) {
 /* ---------------- 目标区域 / 分发 ---------------- */
 
 let distributeOptions = [];   // [{ id, label, registry, via }]
+let regionPresets = [];       // 全部区域 [{ id, label, short, registry }]
 
 /** 主区域（固定，由后端 /api/config 提供） */
 function primaryRegion() {
@@ -925,7 +926,7 @@ function createStatusIcon(conclusion, status) {
 }
 
 /** 左栏只放状态图标；架构与耗时移到元信息行右侧 */
-function buildHistoryItem({ runId, conclusion, status, source, destination, text, meta, url, copyText, arch, duration, deleted }) {
+function buildHistoryItem({ runId, conclusion, status, source, destination, text, meta, url, copyText, arch, duration, deleted, regions }) {
   const li = document.createElement('li');
   li.className = deleted ? 'hist-item hist-item--deleted' : 'hist-item';
 
@@ -1029,24 +1030,83 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
   const actions = document.createElement('div');
   actions.className = 'hist-actions';
 
-  if (copyText) {
+  // 只有运行成功（镜像确实已落到 SWR）才允许复制地址。
+  // 排队/进行中/失败/取消 一律禁用，避免复制到还不可用的地址。
+  const ready = conclusion === 'success';
+  const notReadyHint = (() => {
+    if (status === 'queued') return '排队中，完成后可复制';
+    if (status && status !== 'completed') return '同步进行中，完成后可复制';
+    if (conclusion === 'cancelled') return '已取消，地址不可用';
+    if (conclusion === 'failure') return '同步失败，地址不可用';
+    if (conclusion === 'skipped') return '已跳过，地址不可用';
+    return '同步未完成，暂不可复制';
+  })();
+
+  // 区域徽章：每个同步过的区域一个按钮，点击复制该区域的完整地址。
+  // 老记录没有 regions 数据时，退回单个「复制」按钮（主区域）。
+  const regionIds = Array.isArray(regions) ? regions : [];
+  const regionChips = regionIds
+    .map((id) => {
+      const cfg = regionPresets.find((r) => r.id === id);
+      if (!cfg) return null;
+      const addr = copyText ? copyText.replace(/^[^/]+/, cfg.registry) : '';
+      return { id, label: cfg.short || cfg.label, registry: cfg.registry, addr };
+    })
+    .filter(Boolean);
+
+  if (regionChips.length && copyText) {
+    regionChips.forEach((chip) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini-btn region-mini';
+      btn.textContent = chip.label;
+      if (ready) {
+        btn.title = `复制 ${chip.label} 的地址：${chip.addr}`;
+        btn.addEventListener('click', async () => {
+          try {
+            const ok = await writeClipboard(chip.addr);
+            if (!ok) return;
+            btn.textContent = '已复制 ✓';
+            btn.classList.add('copied');
+            setTimeout(() => {
+              btn.textContent = chip.label;
+              btn.classList.remove('copied');
+            }, 1500);
+          } catch { /* ignore */ }
+        });
+      } else {
+        btn.disabled = true;
+        btn.classList.add('not-ready');
+        btn.title = notReadyHint;
+        btn.setAttribute('aria-disabled', 'true');
+      }
+      actions.appendChild(btn);
+    });
+  } else if (copyText) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'mini-btn';
     btn.textContent = '复制';
-    btn.title = `复制：${copyText}`;
-    btn.addEventListener('click', async () => {
-      try {
-        const ok = await writeClipboard(copyText);
-        if (!ok) return;
-        btn.textContent = '已复制 ✓';
-        btn.classList.add('copied');
-        setTimeout(() => {
-          btn.textContent = '复制';
-          btn.classList.remove('copied');
-        }, 1500);
-      } catch { /* ignore */ }
-    });
+    if (ready) {
+      btn.title = `复制：${copyText}`;
+      btn.addEventListener('click', async () => {
+        try {
+          const ok = await writeClipboard(copyText);
+          if (!ok) return;
+          btn.textContent = '已复制 ✓';
+          btn.classList.add('copied');
+          setTimeout(() => {
+            btn.textContent = '复制';
+            btn.classList.remove('copied');
+          }, 1500);
+        } catch { /* ignore */ }
+      });
+    } else {
+      btn.disabled = true;
+      btn.classList.add('not-ready');
+      btn.title = notReadyHint;
+      btn.setAttribute('aria-disabled', 'true');
+    }
     actions.appendChild(btn);
   }
 
@@ -1066,10 +1126,16 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
   return li;
 }
 
-/** 从 run 标题（Sync <源> → <目标> [<架构>]）解析出源、目标与架构 */
+/**
+ * 从 run 标题解析出源、目标与架构。
+ * 实际标题形如：`Sync <源> → <目标> [<架构>] (skopeo)`
+ * 也可能没有引擎后缀（旧版工作流），所以两种都要能处理。
+ */
 function parseRunTitle(title) {
   const raw = String(title || '').trim();
-  const body = raw.replace(/^Sync\s+/i, '');
+  let body = raw.replace(/^Sync\s+/i, '');
+  // 先剥离末尾的同步引擎标记，如 (skopeo) / (image-syncer)
+  body = body.replace(/\s*\((?:skopeo|image-syncer)\)\s*$/i, '').trim();
 
   // 末尾的 [amd64] / [arm64] / [all] 是工作流写入的架构标记
   let arch = '';
@@ -1084,7 +1150,11 @@ function parseRunTitle(title) {
   if (idx === -1) return { source: '', destination: '', arch, text: raw };
   return {
     source: trimmed.slice(0, idx).trim(),
-    destination: trimmed.slice(idx + 1).trim(),
+    // 兜底再清一次残留的 [arch] / (engine)，避免复制出脏地址
+    destination: trimmed.slice(idx + 1).trim()
+      .replace(/\s*\[(?:amd64\+arm64|amd64|arm64|all)\]\s*$/i, '')
+      .replace(/\s*\((?:skopeo|image-syncer)\)\s*$/i, '')
+      .trim(),
     arch,
     text: raw,
   };
@@ -1158,6 +1228,7 @@ function renderHistory() {
         ts: entry.created_at,
         url: entry.html_url,
         copyText: entry.destination,
+        regions: Array.isArray(entry.regions) ? entry.regions : [],
         search: `${entry.source} ${entry.destination} ${entry.arch || ''}`.toLowerCase(),
       };
     }
@@ -1178,6 +1249,7 @@ function renderHistory() {
         ts: entry.created_at,
         url: entry.html_url,
         copyText: parsed.destination,
+        regions: Array.isArray(entry.regions) ? entry.regions : [],
         search: `${parsed.text} ${parsed.arch} ${statusWord(entry.conclusion)} ${entry.id}`.toLowerCase(),
       };
     }
@@ -1205,6 +1277,7 @@ function renderHistory() {
       ts: entry.startedAt,
       url: entry.htmlUrl,
       copyText: entry.destination || '',
+      regions: Array.isArray(entry.regions) ? entry.regions : [],
       search: `${entry.source || ''} ${entry.destination || ''} ${entry.arch || ''} ${statusWord(entry.conclusion)}`.toLowerCase(),
     };
   });
@@ -1634,6 +1707,25 @@ async function refreshHistory() {
   }
   renderHistory();
   loadStats();
+  scheduleHistoryRefresh();
+}
+
+/* 有未完成的运行时，定期自动刷新，让状态自己从「同步中」变成可复制 */
+let historyRefreshTimer = null;
+
+function scheduleHistoryRefresh() {
+  if (historyRefreshTimer) {
+    clearTimeout(historyRefreshTimer);
+    historyRefreshTimer = null;
+  }
+  const pending = (globalRuns || []).some(
+    (r) => r.status && r.status !== 'completed'
+  );
+  if (!pending) return;
+  historyRefreshTimer = setTimeout(() => {
+    historyRefreshTimer = null;
+    refreshHistory();
+  }, 30000);
 }
 
 /* ---------------- 配置 / 进度 ---------------- */
@@ -1652,6 +1744,7 @@ async function loadConfig() {
       scrollInfo.defaultOrg = data.default_org || FALLBACK_ORG;
       scrollInfo.defaultRegion = data.default_region || 'ap-southeast-1';
       scrollInfo.primaryRegion = data.primary_region || null;
+      regionPresets = Array.isArray(data.regions) ? data.regions : [];
       if (!orgInput.value.trim()) orgInput.value = scrollInfo.defaultOrg;
       renderPrimaryRegion(data.primary_region);
       renderDistributeChips(data.distribute_regions || []);
