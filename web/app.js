@@ -926,7 +926,7 @@ function createStatusIcon(conclusion, status) {
 }
 
 /** 左栏只放状态图标；架构与耗时移到元信息行右侧 */
-function buildHistoryItem({ runId, conclusion, status, source, destination, text, meta, url, copyText, arch, duration, deleted, regions }) {
+function buildHistoryItem({ runId, conclusion, status, source, destination, text, meta, url, copyText, arch, duration, deleted, regions, statuses }) {
   const li = document.createElement('li');
   li.className = deleted ? 'hist-item hist-item--deleted' : 'hist-item';
 
@@ -1042,6 +1042,14 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
     return '同步未完成，暂不可复制';
   })();
 
+  // workflow 回报的各区域结果：{ id, ok, secs }
+  // 有它就能精确到「某个区域失败」，而不是只看整体结论
+  const regionStatus = new Map(
+    (Array.isArray(statuses) ? statuses : [])
+      .filter((x) => x && x.id)
+      .map((x) => [x.id, x])
+  );
+
   // 区域徽章：每个同步过的区域一个按钮，点击复制该区域的完整地址。
   // 老记录没有 regions 数据时，退回单个「复制」按钮（主区域）。
   const regionIds = Array.isArray(regions) ? regions : [];
@@ -1050,7 +1058,10 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
       const cfg = regionPresets.find((r) => r.id === id);
       if (!cfg) return null;
       const addr = copyText ? copyText.replace(/^[^/]+/, cfg.registry) : '';
-      return { id, label: cfg.short || cfg.label, registry: cfg.registry, addr };
+      const st = regionStatus.get(id);
+      // 区域可用 = 整体成功 且（该区域有回报且成功，或没有回报数据时按整体结论）
+      const avail = ready && (st ? st.ok : true);
+      return { id, label: cfg.short || cfg.label, registry: cfg.registry, addr, avail, st };
     })
     .filter(Boolean);
 
@@ -1060,8 +1071,12 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
       btn.type = 'button';
       btn.className = 'mini-btn region-mini';
       btn.textContent = chip.label;
-      if (ready) {
+      if (chip.avail) {
         btn.title = `复制 ${chip.label} 的地址：${chip.addr}`;
+        // 有逐区域耗时回报时，悬停里带上，方便判断哪一跳慢
+        if (chip.st && Number.isFinite(chip.st.secs)) {
+          btn.title += `（该区域耗时 ${chip.st.secs}s）`;
+        }
         btn.addEventListener('click', async () => {
           try {
             const ok = await writeClipboard(chip.addr);
@@ -1077,7 +1092,10 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
       } else {
         btn.disabled = true;
         btn.classList.add('not-ready');
-        btn.title = notReadyHint;
+        // 整体成功但该区域失败 → 明确指出；否则用整体状态的提示
+        btn.title = (ready && chip.st && !chip.st.ok)
+          ? `${chip.label} 分发失败，该区域地址不可用`
+          : notReadyHint;
         btn.setAttribute('aria-disabled', 'true');
       }
       actions.appendChild(btn);
@@ -1229,6 +1247,7 @@ function renderHistory() {
         url: entry.html_url,
         copyText: entry.destination,
         regions: Array.isArray(entry.regions) ? entry.regions : [],
+        statuses: Array.isArray(entry.region_status) ? entry.region_status : [],
         search: `${entry.source} ${entry.destination} ${entry.arch || ''}`.toLowerCase(),
       };
     }
@@ -1250,6 +1269,7 @@ function renderHistory() {
         url: entry.html_url,
         copyText: parsed.destination,
         regions: Array.isArray(entry.regions) ? entry.regions : [],
+        statuses: Array.isArray(entry.region_status) ? entry.region_status : [],
         search: `${parsed.text} ${parsed.arch} ${statusWord(entry.conclusion)} ${entry.id}`.toLowerCase(),
       };
     }
@@ -1278,6 +1298,7 @@ function renderHistory() {
       url: entry.htmlUrl,
       copyText: entry.destination || '',
       regions: Array.isArray(entry.regions) ? entry.regions : [],
+      statuses: Array.isArray(entry.region_status) ? entry.region_status : [],
       search: `${entry.source || ''} ${entry.destination || ''} ${entry.arch || ''} ${statusWord(entry.conclusion)}`.toLowerCase(),
     };
   });

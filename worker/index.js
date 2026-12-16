@@ -1042,12 +1042,25 @@ async function handleRuns(env, url) {
         const ids = runs.map((r) => r.id);
         const placeholders = ids.map((_, i) => `?${i + 1}`).join(',');
         const { results } = await env.DB.prepare(
-          `SELECT run_id, regions FROM syncs WHERE run_id IN (${placeholders})`
+          `SELECT run_id, regions, region_status FROM syncs WHERE run_id IN (${placeholders})`
         ).bind(...ids).all();
-        const map = new Map((results || []).map((row) => [String(row.run_id), row.regions || '']));
+        const map = new Map((results || []).map((row) => [String(row.run_id), row]));
         for (const item of runs) {
-          const raw = map.get(String(item.id)) || '';
+          const row = map.get(String(item.id)) || {};
+          const raw = row.regions || '';
           item.regions = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+
+          // 每个区域的真实结果（workflow 回报），用于精确判断哪个区域可复制
+          let statuses = [];
+          try {
+            const parsed = JSON.parse(row.region_status || '[]');
+            if (Array.isArray(parsed)) {
+              statuses = parsed
+                .filter((x) => x && typeof x.id === 'string')
+                .map((x) => ({ id: x.id, ok: Boolean(x.ok), secs: x.secs ?? null }));
+            }
+          } catch { /* 忽略损坏数据 */ }
+          item.region_status = statuses;
         }
       } catch (err) {
         console.error('runs regions lookup failed:', err && err.message);
@@ -1078,6 +1091,82 @@ async function handleRuns(env, url) {
   } catch (err) {
     console.error('runs failed:', err);
     return jsonResponse(env, { ok: false, error: 'Failed to contact GitHub API' }, 502);
+  }
+}
+
+/**
+ * 接收 workflow 回报的各区域结果。
+ *
+ * 鉴权：必须在 Worker 环境变量配置 REPORT_TOKEN，
+ * 且请求头 X-Report-Token 与之一致；否则接口一律拒绝。
+ *
+ * 请求体：
+ *   {
+ *     runId: 123,
+ *     regions: [{ id: 'ap-southeast-1', ok: true, secs: 303 }, ...]
+ *   }
+ */
+async function handleReport(request, env) {
+  const expected = (env.REPORT_TOKEN || '').trim();
+  if (!expected) {
+    // 要求必须配置令牌：没有令牌就不开放这个写接口
+    return jsonResponse(env, { error: 'REPORT_TOKEN 未配置，接口不可用' }, 503);
+  }
+  const given = (request.headers.get('X-Report-Token') || '').trim();
+  if (!given || given !== expected) {
+    return jsonResponse(env, { error: '无效的回报令牌' }, 401);
+  }
+  if (!env.DB) {
+    return jsonResponse(env, { error: 'D1 未绑定' }, 500);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(env, { error: 'Invalid JSON body' }, 400);
+  }
+
+  const runId = Number(body && body.runId);
+  const rawRegions = (body && body.regions) || [];
+  if (!Number.isFinite(runId) || runId <= 0) {
+    return jsonResponse(env, { error: 'runId 无效' }, 400);
+  }
+  if (!Array.isArray(rawRegions)) {
+    return jsonResponse(env, { error: 'regions 必须是数组' }, 400);
+  }
+
+  // 规范化：只接受已知区域与白名单字段，避免把任意内容写进库
+  const knownRegions = new Set(Object.keys(REGION_PRESETS));
+  const cleaned = rawRegions
+    .map((r) => {
+      const id = String((r && r.id) || '').trim();
+      if (!id || !knownRegions.has(id)) return null;
+      return {
+        id,
+        ok: Boolean(r && r.ok),
+        secs: Number.isFinite(Number(r && r.secs)) ? Math.round(Number(r.secs)) : null,
+      };
+    })
+    .filter(Boolean);
+
+  try {
+    await env.DB.prepare(
+      `UPDATE syncs
+          SET region_status = ?2,
+              regions = COALESCE(?3, regions)
+        WHERE run_id = ?1`
+    )
+      .bind(
+        runId,
+        JSON.stringify(cleaned),
+        cleaned.length ? cleaned.map((r) => r.id).join(',') : null
+      )
+      .run();
+    return jsonResponse(env, { ok: true, runId, count: cleaned.length });
+  } catch (err) {
+    console.error('report failed:', err && err.message);
+    return jsonResponse(env, { ok: false, error: '写入失败' }, 500);
   }
 }
 
@@ -1201,6 +1290,15 @@ export default {
       const authError = await requireAuth(request, env);
       if (authError) return authError;
       return handleStatus(env, url);
+    }
+
+    // workflow 在结束后回报各区域的真实结果（Job Summary 的内容 API 读不到，
+    // 所以由 workflow 主动 POST 过来，比 Worker 反查更可靠也更省调用次数）
+    if (url.pathname === '/api/report') {
+      if (request.method !== 'POST') {
+        return jsonResponse(env, { error: 'Method not allowed. Use POST /api/report' }, 405);
+      }
+      return handleReport(request, env);
     }
 
     return jsonResponse(env, { error: 'Not found' }, 404);

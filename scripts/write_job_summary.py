@@ -169,6 +169,35 @@ def main():
         lines.append('```')
         lines.append('')
 
+    # 结构化结果：便于人工核对，也方便以后用工具解析（GitHub API 读不到 summary，
+    # 真正的机器可读链路是 scripts/report_results.py 直接回传 Worker）
+    if rows:
+        lines.append('### 结构化结果')
+        lines.append('')
+        lines.append('<details><summary>展开 JSON</summary>')
+        lines.append('')
+        lines.append('```json')
+        payload = {
+            'arch': arch or None,
+            'source': source_image or None,
+            'total_secs': int(total_secs) if str(total_secs).isdigit() else None,
+            'regions': [
+                {
+                    'label': r['label'],
+                    'kind': r['kind'],
+                    'ok': r['ok'],
+                    'secs': r['secs'],
+                    'address': r['address'],
+                }
+                for r in rows
+            ],
+        }
+        lines.append(json.dumps(payload, ensure_ascii=False, indent=2))
+        lines.append('```')
+        lines.append('')
+        lines.append('</details>')
+        lines.append('')
+
     text = '\n'.join(lines)
     print(text)
 

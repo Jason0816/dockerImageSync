@@ -299,3 +299,17 @@ jobs:
           TOTAL_SECS=$((NOW - START))
           echo "本次 job 同步耗时: ${TOTAL_SECS}s"
           TOTAL_SECS="$TOTAL_SECS" python3 scripts/write_job_summary.py
+
+      # 各区域的真实结果回传给 Worker 写进 D1。
+      # Job Summary 的内容 GitHub API 读不到，所以由 workflow 主动上报。
+      - name: Report region results
+        if: always()
+        shell: bash
+        continue-on-error: true
+        env:
+          # Worker 地址是公开的，直接写死比依赖 variable 更省一步配置
+          WORKER_URL: 'https://image-sync-proxy.wenguang0816.workers.dev'
+          REPORT_TOKEN: ${{ secrets.REPORT_TOKEN }}
+          PUSH_RESULT: /tmp/push-result.json
+          DIST_DIR: /tmp
+        run: python3 scripts/report_results.py
