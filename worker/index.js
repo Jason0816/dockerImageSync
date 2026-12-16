@@ -633,6 +633,20 @@ async function handleConfig(env) {
 }
 
 /**
+ * 公开配置：无需登录即可读取，只用于登录页/侧栏展示联系方式。
+ * 联系方式不写进仓库源码，由 Worker 环境变量 SUPPORT_CONTACT 提供；
+ * 未配置时返回空串，前端自动隐藏该行。
+ */
+async function handleSupport(env) {
+  const contact = (env.SUPPORT_CONTACT || '').trim();
+  return jsonResponse(env, {
+    ok: true,
+    contact,
+    channel: (env.SUPPORT_CHANNEL || 'Welink').trim(),
+  });
+}
+
+/**
  * 校验并触发同步
  */
 async function handleSync(request, env) {
@@ -870,6 +884,14 @@ export default {
         return jsonResponse(env, { error: 'Method not allowed. Use POST /api/login' }, 405);
       }
       return handleLogin(request, env);
+    }
+
+    // 公开配置（联系方式等）：登录页也要用，故不鉴权，且只返回非敏感信息
+    if (url.pathname === '/api/support') {
+      if (request.method !== 'GET') {
+        return jsonResponse(env, { error: 'Method not allowed. Use GET /api/support' }, 405);
+      }
+      return handleSupport(env);
     }
 
     // 以下接口均需登录
