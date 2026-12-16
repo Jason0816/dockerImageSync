@@ -46,9 +46,11 @@ const statusBadge = document.getElementById('statusBadge');
 const stepList = document.getElementById('stepList');
 const runLink = document.getElementById('runLink');
 const progressTitle = document.getElementById('progressTitle');
-const historySection = document.getElementById('history');
 const historyList = document.getElementById('historyList');
-const clearHistoryBtn = document.getElementById('clearHistory');
+const historyEmpty = document.getElementById('historyEmpty');
+const historyHint = document.getElementById('historyHint');
+const historySearch = document.getElementById('historySearch');
+const refreshHistoryBtn = document.getElementById('refreshHistory');
 
 let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG };
 let pollTimer = null;
@@ -81,7 +83,7 @@ function setLoginMsg(message) {
 }
 
 function showLogin(message) {
-  appView.style.display = 'none';
+  appView.classList.remove('visible');
   loginView.style.display = 'block';
   setLoginMsg(message || '');
   if (!IS_FILE_PROTOCOL) passwordInput.focus();
@@ -89,7 +91,7 @@ function showLogin(message) {
 
 function showApp() {
   loginView.style.display = 'none';
-  appView.style.display = 'block';
+  appView.classList.add('visible');
   renderPreview();
 }
 
@@ -187,6 +189,7 @@ function parseImage(source) {
 
 function renderPreview() {
   const parsed = parseImage(sourceInput.value);
+  if (copyBtn) copyBtn.disabled = !parsed;
   if (!parsed) {
     previewTarget.textContent = '填写源镜像地址后自动生成';
     return;
@@ -252,34 +255,69 @@ function statusWord(conclusion) {
 let historyMode = 'local'; // 'global' 读 GitHub 运行记录；'local' 回退到本地缓存
 let globalRuns = [];
 
-function buildHistoryItem({ icon, text, meta, url, copyText }) {
+/** 按路径分隔符插入换行机会，避免把仓库名从中间劈开 */
+function appendWrapped(el, text) {
+  const parts = String(text || '').split('/');
+  parts.forEach((part, index) => {
+    if (part) el.appendChild(document.createTextNode(part));
+    if (index < parts.length - 1) {
+      el.appendChild(document.createTextNode('/'));
+      el.appendChild(document.createElement('wbr'));
+    }
+  });
+}
+
+function buildHistoryItem({ icon, source, destination, text, meta, url, copyText }) {
   const li = document.createElement('li');
+  li.className = 'hist-item';
 
   const iconEl = document.createElement('span');
+  iconEl.className = 'hist-icon';
   iconEl.textContent = icon;
 
-  const textEl = document.createElement('span');
-  textEl.className = 'h-dest';
-  textEl.textContent = text;
-  textEl.title = text;
+  const body = document.createElement('div');
+  body.className = 'hist-body';
 
-  const metaEl = document.createElement('span');
-  metaEl.className = 'h-time';
+  const title = document.createElement('div');
+  title.className = 'hist-title';
+  if (source && destination) {
+    const src = document.createElement('div');
+    src.className = 'hist-src';
+    appendWrapped(src, source);
+
+    const arrow = document.createElement('div');
+    arrow.className = 'hist-arrow';
+    arrow.textContent = '↓';
+
+    const dst = document.createElement('div');
+    dst.className = 'hist-dst';
+    appendWrapped(dst, destination);
+
+    title.append(src, arrow, dst);
+    title.title = `${source} → ${destination}`;
+  } else {
+    title.textContent = text;
+    title.title = text;
+  }
+
+  const metaEl = document.createElement('div');
+  metaEl.className = 'hist-meta';
   metaEl.textContent = meta;
 
-  li.append(iconEl, textEl, metaEl);
+  const actions = document.createElement('div');
+  actions.className = 'hist-actions';
 
   if (copyText) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'copy-btn sm';
+    btn.className = 'mini-btn';
     btn.textContent = '复制';
     btn.title = `复制：${copyText}`;
     btn.addEventListener('click', async () => {
       try {
         const ok = await writeClipboard(copyText);
         if (!ok) return;
-        btn.textContent = '✓';
+        btn.textContent = '已复制 ✓';
         btn.classList.add('copied');
         setTimeout(() => {
           btn.textContent = '复制';
@@ -287,7 +325,7 @@ function buildHistoryItem({ icon, text, meta, url, copyText }) {
         }, 1500);
       } catch { /* ignore */ }
     });
-    li.appendChild(btn);
+    actions.appendChild(btn);
   }
 
   if (url) {
@@ -295,53 +333,118 @@ function buildHistoryItem({ icon, text, meta, url, copyText }) {
     a.href = url;
     a.target = '_blank';
     a.rel = 'noopener';
-    a.textContent = '日志';
-    li.appendChild(a);
+    a.textContent = '日志 →';
+    actions.appendChild(a);
   }
+
+  body.append(title, metaEl);
+  if (actions.childNodes.length) body.appendChild(actions);
+  li.append(iconEl, body);
 
   return li;
 }
 
-function globalRunDest(title) {
-  if (!title) return '';
-  const idx = title.indexOf('→');
-  return idx === -1 ? '' : title.slice(idx + 1).trim();
+/** 从 run 标题（Sync <源> → <目标>）解析出源与目标 */
+function parseRunTitle(title) {
+  const raw = String(title || '').trim();
+  const body = raw.replace(/^Sync\s+/i, '');
+  const idx = body.indexOf('→');
+  if (idx === -1) return { source: '', destination: '', text: raw };
+  return {
+    source: body.slice(0, idx).trim(),
+    destination: body.slice(idx + 1).trim(),
+    text: raw,
+  };
+}
+
+function dayBucket(ts) {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '更早';
+  const startOfDay = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((startOfDay(new Date()) - startOfDay(d)) / 86400000);
+  if (diff <= 0) return '今天';
+  if (diff === 1) return '昨天';
+  return '更早';
+}
+
+function updateHistoryHint(count) {
+  if (!historyHint) return;
+  const show = count < 3;
+  historyHint.classList.toggle('visible', show);
+  if (historyList) historyList.style.flex = show ? '0 1 auto' : '1 1 auto';
 }
 
 function renderHistory() {
-  const entries = historyMode === 'global' ? globalRuns : loadHistory();
-  if (!entries.length) {
-    historySection.style.display = 'none';
-    return;
-  }
-  historySection.style.display = 'block';
-  historyList.innerHTML = '';
+  const isGlobal = historyMode === 'global';
+  const all = isGlobal ? globalRuns : loadHistory();
+  const query = (historySearch && historySearch.value ? historySearch.value : '').trim().toLowerCase();
 
-  if (historyMode === 'global') {
-    entries.forEach((run) => {
-      const dest = globalRunDest(run.title);
-      const text = run.title || `运行 #${run.id}`;
-      historyList.appendChild(buildHistoryItem({
-        icon: HISTORY_ICONS[run.conclusion] || '🔄',
-        text,
-        meta: `${statusWord(run.conclusion)} · ${fmtTime(run.created_at)}`,
-        url: run.html_url,
-        copyText: dest,
-      }));
-    });
-    return;
-  }
+  const countEl = document.getElementById('historyCount');
+  if (countEl) countEl.textContent = String(all.length);
 
-  entries.forEach((entry) => {
-    const archLabel = entry.arch ? `${entry.arch} · ` : '';
-    historyList.appendChild(buildHistoryItem({
+  const normalized = all.map((entry) => {
+    if (isGlobal) {
+      const parsed = parseRunTitle(entry.title);
+      return {
+        icon: HISTORY_ICONS[entry.conclusion] || '🔄',
+        source: parsed.source,
+        destination: parsed.destination,
+        text: parsed.text || `运行 #${entry.id}`,
+        meta: `${statusWord(entry.conclusion)} · ${fmtTime(entry.created_at)}`,
+        ts: entry.created_at,
+        url: entry.html_url,
+        copyText: parsed.destination,
+        search: `${parsed.text} ${statusWord(entry.conclusion)} ${entry.id}`.toLowerCase(),
+      };
+    }
+    const label = entry.destination || entry.source || '未知镜像';
+    return {
       icon: HISTORY_ICONS[entry.conclusion] || '🔄',
-      text: entry.destination || entry.source || '未知镜像',
-      meta: `${archLabel}${statusWord(entry.conclusion)} · ${fmtTime(entry.startedAt)}`,
+      source: entry.source || '',
+      destination: entry.destination || '',
+      text: label,
+      meta: `${entry.arch ? `${entry.arch} · ` : ''}${statusWord(entry.conclusion)} · ${fmtTime(entry.startedAt)}`,
+      ts: entry.startedAt,
       url: entry.htmlUrl,
       copyText: entry.destination || '',
-    }));
+      search: `${entry.source || ''} ${entry.destination || ''} ${entry.arch || ''} ${statusWord(entry.conclusion)}`.toLowerCase(),
+    };
   });
+
+  historyList.innerHTML = '';
+
+  if (!all.length) {
+    historyEmpty.style.display = 'none';
+    updateHistoryHint(0);
+    return;
+  }
+
+  const entries = query ? normalized.filter((e) => e.search.includes(query)) : normalized;
+
+  if (!entries.length) {
+    historyEmpty.textContent = '没有匹配的记录';
+    historyEmpty.style.display = 'block';
+    if (historyHint) historyHint.classList.remove('visible');
+    if (historyList) historyList.style.flex = '1 1 auto';
+    return;
+  }
+
+  historyEmpty.style.display = 'none';
+
+  let lastDay = '';
+  entries.forEach((entry) => {
+    const day = dayBucket(entry.ts);
+    if (day !== lastDay) {
+      lastDay = day;
+      const header = document.createElement('li');
+      header.className = 'hist-day';
+      header.textContent = day;
+      historyList.appendChild(header);
+    }
+    historyList.appendChild(buildHistoryItem(entry));
+  });
+
+  updateHistoryHint(query ? 0 : all.length);
 }
 
 /** 拉取全局运行记录（失败则回退本地缓存） */
@@ -637,16 +740,20 @@ logoutBtn.addEventListener('click', () => {
   showLogin('已退出登录');
 });
 
-clearHistoryBtn.addEventListener('click', () => {
-  stopPolling();
-  try {
-    localStorage.removeItem(HISTORY_KEY);
-    localStorage.removeItem(LAST_RUN_KEY);
-  } catch { /* ignore */ }
-  renderHistory();
-  progressDiv.classList.remove('visible');
-  showResult('success', '已清空本地同步记录。');
-});
+if (historySearch) {
+  historySearch.addEventListener('input', renderHistory);
+}
+
+if (refreshHistoryBtn) {
+  refreshHistoryBtn.addEventListener('click', () => {
+    refreshHistoryBtn.disabled = true;
+    refreshHistoryBtn.textContent = '刷新中…';
+    refreshHistory().finally(() => {
+      refreshHistoryBtn.disabled = false;
+      refreshHistoryBtn.textContent = '刷新';
+    });
+  });
+}
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
