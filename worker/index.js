@@ -288,7 +288,7 @@ if (arch === 'amd64') archs = ['amd64', 'all', 'amd64+arm64'];
     const placeholders = archs.map((_, i) => `?${i + 2}`).join(', ');
     const row = await env.DB.prepare(
       `SELECT run_id, source, destination, arch, conclusion, duration_seconds,
-              created_at, finished_at
+              created_at, finished_at, regions, region_status
          FROM syncs
         WHERE destination = ?1
           AND arch IN (${placeholders})
@@ -301,6 +301,17 @@ if (arch === 'amd64') archs = ['amd64', 'all', 'amd64+arm64'];
     if (!row) {
       return jsonResponse(env, { ok: true, synced: false });
     }
+    // 每个区域的真实结果，供提示卡按区域展示复制按钮
+    let regionStatus = [];
+    try {
+      const parsed = JSON.parse(row.region_status || '[]');
+      if (Array.isArray(parsed)) {
+        regionStatus = parsed
+          .filter((x) => x && typeof x.id === 'string')
+          .map((x) => ({ id: x.id, ok: Boolean(x.ok), secs: x.secs ?? null }));
+      }
+    } catch { /* 忽略损坏数据 */ }
+
     return jsonResponse(env, {
       ok: true,
       synced: true,
@@ -308,6 +319,10 @@ if (arch === 'amd64') archs = ['amd64', 'all', 'amd64+arm64'];
         id: row.run_id,
         source: row.source,
         destination: row.destination,
+        regions: row.regions
+          ? String(row.regions).split(',').map((s) => s.trim()).filter(Boolean)
+          : [],
+        region_status: regionStatus,
         arch: row.arch,
         durationSeconds: row.duration_seconds,
         createdAt: row.created_at,

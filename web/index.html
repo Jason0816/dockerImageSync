@@ -752,13 +752,13 @@
     /* ===== 预览区架构徽章 + 元信息行 ===== */
     .arch-badge {
       flex: none;
-      font-size: 0.66rem;
-      font-weight: 600;
-      padding: 0.1rem 0.45rem;
-      border-radius: 999px;
-      border: 1px solid var(--accent-soft-border);
-      background: var(--accent-soft-bg);
-      color: var(--accent-text);
+      font-size: 0.68rem;
+      font-weight: 500;
+      padding: 0;
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      color: var(--dim);
       white-space: nowrap;
     }
 
@@ -809,6 +809,18 @@
     }
 
     .synced-actions { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.45rem; }
+
+    /* 已同步提示里的区域徽章：与历史列表的样式保持一致 */
+    .synced-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.32rem;
+    }
+
+    .synced-chips .region-mini {
+      padding: 0.08rem 0.42rem;
+      font-size: 0.66rem;
+    }
 
     .synced-actions .link-btn { font-size: 0.7rem; }
 
@@ -1623,6 +1635,16 @@
     .preview .k { color: var(--dim); flex: none; }
     #previewTarget { flex: 1; min-width: 0; }
 
+    /* 预览行里的区域复制按钮（有分发目标时替换掉长地址） */
+    .preview-regions {
+      display: flex;
+      flex: 1;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.32rem;
+      min-width: 0;
+    }
+
     .copy-btn {
       flex: none;
       width: auto;
@@ -2216,6 +2238,7 @@
         <div class="preview" id="preview">
           <span class="k">将同步至：</span>
           <span id="previewTarget">填写源镜像地址后自动生成</span>
+          <div class="preview-regions" id="previewRegions" hidden></div>
           <span class="arch-badge" id="previewArch" hidden></span>
           <button type="button" id="copyBtn" class="copy-btn" title="复制镜像地址">复制</button>
         </div>
@@ -2243,6 +2266,7 @@
           </div>
           <div class="synced-body" id="syncedBody"></div>
           <div class="synced-actions">
+            <div class="synced-chips" id="syncedChips" hidden></div>
             <button type="button" class="mini-btn" id="syncedCopy">复制目标地址</button>
             <button type="button" class="link-btn" id="syncedDismiss">仍要重新同步</button>
           </div>

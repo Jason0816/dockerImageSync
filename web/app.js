@@ -632,6 +632,7 @@ function renderSourceHint() {
 function renderPreview() {
   const parsed = parseImage(sourceInput.value);
   const arch = selectedArch();
+  const box = document.getElementById('previewRegions');
 
   renderSourceHint();
 
@@ -649,6 +650,13 @@ function renderPreview() {
 
   if (!parsed) {
     previewTarget.textContent = '填写源镜像地址后自动生成';
+    previewTarget.hidden = false;
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = '';
+    }
+    // 预览行统一用区域按钮，不再显示独立的「复制」按钮
+    if (copyBtn) copyBtn.hidden = true;
     hideSyncedNote();
     return;
   }
@@ -656,7 +664,52 @@ function renderPreview() {
   const tag = parsed.tag || DEFAULT_TAG;
   const registry = regionRegistry();
   previewTarget.textContent = `${registry}/${org}/${parsed.repo}:${tag}`;
+
+  renderPreviewRegions(parsed, org, tag);
   scheduleSyncedCheck(arch);
+}
+
+/**
+ * 预览行里的区域复制按钮。
+ * 始终列出主区域 + 已勾选的分发区域，每个按钮复制该区域的完整地址。
+ * 不管有没有分发，展示形态保持一致（不再在「长地址」和「区域按钮」之间切换）。
+ */
+function renderPreviewRegions(parsed, org, tag) {
+  const box = document.getElementById('previewRegions');
+  if (!box) return;
+
+  const primary = primaryRegion();
+  const distribute = selectedDistribute();
+  const ids = [primary.id, ...distribute];
+
+  previewTarget.hidden = true;
+  if (copyBtn) copyBtn.hidden = true;
+  box.innerHTML = '';
+
+  ids.forEach((id) => {
+    const cfg = regionPresets.find((r) => r.id === id);
+    if (!cfg) return;
+    const registry = id === primary.id ? (primary.registry || regionRegistry()) : cfg.registry;
+    const addr = `${registry}/${org}/${parsed.repo}:${tag}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mini-btn region-mini';
+    btn.textContent = id === primary.id ? `${cfg.short || cfg.label}（主）` : (cfg.short || cfg.label);
+    btn.title = `复制 ${cfg.label} 的地址：${addr}`;
+    btn.addEventListener('click', async () => {
+      const ok = await writeClipboard(addr);
+      if (!ok) return;
+      btn.textContent = '已复制 ✓';
+      btn.classList.add('copied');
+      setTimeout(() => {
+        btn.textContent = id === primary.id ? `${cfg.short || cfg.label}（主）` : (cfg.short || cfg.label);
+        btn.classList.remove('copied');
+      }, 1500);
+    });
+    box.appendChild(btn);
+  });
+
+  box.hidden = false;
 }
 
 /* ---------------- 已同步过提示 ---------------- */
@@ -734,17 +787,76 @@ function renderSyncedNote(run, destination) {
     const dur = fmtDuration(run.durationSeconds, 'completed');
     syncedTime.textContent = [when, dur && `耗时 ${dur}`].filter(Boolean).join(' · ');
   }
+
+  // 按区域展示复制按钮：只列出这条记录实际同步成功的区域。
+  // 老记录没有 region_status 时，只要出现在 regions 里就视为成功。
+  const regionIds = Array.isArray(run.regions) ? run.regions : [];
+  const statusMap = new Map(
+    (Array.isArray(run.region_status) ? run.region_status : [])
+      .filter((x) => x && x.id)
+      .map((x) => [x.id, x])
+  );
+
+  const chips = regionIds
+    .map((id) => {
+      const cfg = regionPresets.find((r) => r.id === id);
+      if (!cfg) return null;
+      const st = statusMap.get(id);
+      if (st && !st.ok) return null;   // 该区域同步失败，不给复制入口
+      return {
+        id,
+        label: cfg.short || cfg.label,
+        addr: destination.replace(/^[^/]+/, cfg.registry),
+      };
+    })
+    .filter(Boolean);
+
   if (syncedBody) {
     syncedBody.textContent = '';
-    const line = document.createElement('span');
-    line.textContent = '无需重复同步，可直接复制下面的地址使用：';
-    const code = document.createElement('code');
-    code.textContent = destination;
-    const wrap = document.createElement('div');
-    wrap.style.marginTop = '0.15rem';
-    wrap.appendChild(code);
-    syncedBody.append(line, wrap);
+    if (chips.length) {
+      const line = document.createElement('span');
+      line.textContent = '无需重复同步，点击区域按钮即可复制对应地址：';
+      syncedBody.appendChild(line);
+    } else {
+      const line = document.createElement('span');
+      line.textContent = '无需重复同步，可直接复制下面的地址使用：';
+      const code = document.createElement('code');
+      code.textContent = destination;
+      const wrap = document.createElement('div');
+      wrap.style.marginTop = '0.15rem';
+      wrap.appendChild(code);
+      syncedBody.append(line, wrap);
+    }
   }
+
+  // 区域徽章
+  const chipBox = document.getElementById('syncedChips');
+  if (chipBox) {
+    chipBox.innerHTML = '';
+    chipBox.hidden = chips.length === 0;
+    chips.forEach((chip) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini-btn region-mini';
+      btn.textContent = chip.label;
+      btn.title = `复制 ${chip.label} 的地址：${chip.addr}`;
+      btn.addEventListener('click', async () => {
+        const ok = await writeClipboard(chip.addr);
+        if (!ok) return;
+        btn.textContent = '已复制 ✓';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = chip.label;
+          btn.classList.remove('copied');
+        }, 1500);
+      });
+      chipBox.appendChild(btn);
+    });
+  }
+
+  // 有区域徽章时隐藏原来的「复制目标地址」，避免两个入口重复
+  if (syncedCopy) syncedCopy.hidden = chips.length > 0;
+
   syncedNote.hidden = false;
 }
 
@@ -1954,7 +2066,12 @@ if (archChips) {
   });
 }
 
-// 分发目标变化：只影响后续分发，主目标地址不变，无需刷新预览
+// 分发目标变化：预览行的区域复制按钮要跟着更新
+const distributePreviewBox = document.getElementById('distributeChips');
+if (distributePreviewBox) {
+  distributePreviewBox.addEventListener('change', renderPreview);
+}
+
 /* ---------------- 已同步提示交互 ---------------- */
 
 if (syncedCopy) {
