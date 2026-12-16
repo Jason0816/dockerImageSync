@@ -79,6 +79,8 @@ const bulkDeleteBtn = document.getElementById('bulkDelete');
 const showDeletedBox = document.getElementById('showDeleted');
 const searchNote = document.getElementById('searchNote');
 const statsStrip = document.getElementById('statsStrip');
+const sidebarFoot = document.getElementById('sidebarFoot');
+const footNote = document.getElementById('footNote');
 const statsLine = document.getElementById('statsLine');
 const spark = document.getElementById('spark');
 const sparkLg = document.getElementById('sparkLg');
@@ -1141,13 +1143,26 @@ function renderStatsStrip() {
   if (!statsStrip) return;
   if (!statsData || !statsData.totals || !statsData.totals.runs) {
     statsStrip.hidden = true;
+    // 统计条不可用时，来源说明回到底部，避免信息丢失
+    if (footNote) footNote.hidden = false;
+    syncFootVisibility();
     return;
   }
   const t = statsData.totals;
   statsStrip.hidden = false;
+  // 来源说明已并入统计条，底部不再重复
+  if (footNote) footNote.hidden = true;
   statsLine.innerHTML = `近 ${statsData.days} 天 · <b>${t.runs}</b> 次 · 成功 <b>${t.successRate}%</b> · 均 <b>${fmtShortDuration(t.avgDuration)}</b>`;
   spark.style.color = 'var(--accent-text)';
   drawSpark(spark, statsData.series, { width: 240, height: 28 });
+  syncFootVisibility();
+}
+
+/** 侧栏底部：说明与联系方式都不可见时，整块（含分割线）一并隐藏 */
+function syncFootVisibility() {
+  if (!sidebarFoot) return;
+  const anyVisible = Array.from(sidebarFoot.children).some((el) => !el.hidden);
+  sidebarFoot.hidden = !anyVisible;
 }
 
 function renderStatsPanel() {
@@ -1781,6 +1796,7 @@ async function loadSupport() {
       }
       line.hidden = false;
     });
+    syncFootVisibility();
   } catch { /* 网络异常时保持隐藏，不打扰主流程 */ }
 }
 
