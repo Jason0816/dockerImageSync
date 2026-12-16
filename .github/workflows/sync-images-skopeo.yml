@@ -186,14 +186,21 @@ jobs:
           echo "Arch filter: ${ARCH}"
           echo "并发任务数 : ${PROC}"
 
+          # 无进展判定：skopeo 传输大层时日志会长时间静默，不能靠日志判断。
+          # 看门狗改为监控网络增量，连续 STALL_MINUTES 分钟低于阈值就终止。
+          STALL="${{ github.event.inputs.stall_timeout }}"
+          if ! [[ "${STALL:-}" =~ ^[0-9]+$ ]] || [ "${STALL:-0}" -lt 1 ]; then
+            STALL=30
+          fi
+          echo "无进展阈值 : ${STALL} 分钟"
+
           START=$(date +%s)
+          export ARCH PROC SKOPEO_IMAGE="$SKOPEO_IMAGE" TASK_TIMEOUT=3600
+          export PUSH_RESULT=/tmp/push-result.json
+          export STALL_MINUTES="$STALL"
           set +e
-          ARCH="$ARCH" \
-          PROC="$PROC" \
-          SKOPEO_IMAGE="$SKOPEO_IMAGE" \
-          TASK_TIMEOUT=3600 \
-          PUSH_RESULT=/tmp/push-result.json \
-          python3 scripts/sync_with_skopeo.py 2>&1 | tee syncer.log
+          bash scripts/run_with_watchdog.sh \
+            python3 scripts/sync_with_skopeo.py 2>&1 | tee syncer.log
           RC=${PIPESTATUS[0]}
           set -e
           END=$(date +%s)
@@ -201,6 +208,10 @@ jobs:
 
           echo ""
           echo "skopeo 退出码: $RC  耗时: ${SECS}s"
+          if [ "$RC" = "124" ]; then
+            echo "::error title=同步卡住::连续 ${STALL} 分钟无网络进展，已被看门狗终止"
+            exit 124
+          fi
           if [ "$RC" != "0" ]; then
             echo "::error title=同步失败::有镜像同步失败，具体原因见上方「↳ 原因」与 Job Summary"
             exit "$RC"
