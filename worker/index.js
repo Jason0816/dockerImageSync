@@ -678,6 +678,21 @@ function normalizeDistribute(env, distribute) {
   return out;
 }
 
+// 当前工作流之外，还要认这些历史文件名。
+// skopeo 版最初叫 sync-images-skopeo.yml，后来重命名为 sync-images.yml，
+// GitHub 的运行记录会保留当时的文件路径，不兼容就会「历史记录消失」。
+const LEGACY_WORKFLOW_PATHS = [
+  '.github/workflows/sync-images-skopeo.yml',
+];
+
+/** 判断某个 run 是否属于本工具的同步工作流（含历史文件名） */
+function isSyncRunPath(runPath, workflowId) {
+  const path = String(runPath || '');
+  if (!path) return false;
+  if (path === `.github/workflows/${workflowId}`) return true;
+  return LEGACY_WORKFLOW_PATHS.includes(path);
+}
+
 /**
  * 由主目标地址推导各区域的完整地址（namespace/repo:tag 相同，只换 host）。
  * 前端直接拿它渲染地址列表与复制按钮。
@@ -900,7 +915,7 @@ async function handleSync(request, env) {
       if (resp.ok) {
         const data = await resp.json();
         const run = (data.workflow_runs || []).find((r) =>
-          r.path === `.github/workflows/${env.WORKFLOW_ID}` &&
+          isSyncRunPath(r.path, env.WORKFLOW_ID) &&
           new Date(r.created_at).getTime() >= startedAt - 15000
         );
         if (run) {
@@ -1022,7 +1037,7 @@ async function handleRuns(env, url) {
     const data = await resp.json();
     const now = Date.now();
     const runs = (data.workflow_runs || [])
-      .filter((r) => r.path === `.github/workflows/${env.WORKFLOW_ID}`)
+      .filter((r) => isSyncRunPath(r.path, env.WORKFLOW_ID))
       .slice(0, limit)
       .map((r) => ({
         id: r.id,

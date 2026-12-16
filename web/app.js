@@ -472,6 +472,9 @@ function setArch(value) {
 
 let distributeOptions = [];   // [{ id, label, registry, via }]
 let regionPresets = [];       // 全部区域 [{ id, label, short, registry }]
+// /api/config 是否已就绪。未就绪时 regionPresets 为空，
+// 若此时渲染历史会把区域徽章降级成单个「复制」，出现「复制 → 三区域」的闪烁。
+let configReady = false;
 
 /** 主区域（固定，由后端 /api/config 提供） */
 function primaryRegion() {
@@ -1100,7 +1103,10 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
       }
       actions.appendChild(btn);
     });
-  } else if (copyText) {
+  } else if (copyText && (configReady || !regionIds.length)) {
+    // 区域配置未就绪时不渲染「复制」按钮：
+    // 这条记录其实有 regions，等 config 到了会重渲染成区域徽章，
+    // 先渲染「复制」再变成徽章就是用户看到的闪烁。
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'mini-btn';
@@ -1152,8 +1158,7 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
 function parseRunTitle(title) {
   const raw = String(title || '').trim();
   let body = raw.replace(/^Sync\s+/i, '');
-  // 先剥离末尾的同步引擎标记；历史记录里曾有 (image-syncer) / (skopeo) 后缀，
-  // 保留兼容以免旧标题解析出脏地址
+  // 先剥离末尾的同步引擎标记，如 (skopeo) / (image-syncer)
   body = body.replace(/\s*\((?:skopeo|image-syncer)\)\s*$/i, '').trim();
 
   // 末尾的 [amd64] / [arm64] / [all] 是工作流写入的架构标记
@@ -1777,6 +1782,12 @@ async function loadConfig() {
     renderPreview();
     showResult('error', `❌ 无法连接同步服务（${PROXY_URL || location.origin}）：${err.message}`);
   }
+  // 无论成功还是失败都标记为「已尝试」：失败时区域徽章会一直不渲染，
+  // 但那是数据缺失，比反复闪烁好。
+  configReady = true;
+  // 配置就绪后重渲染一次历史，让区域徽章直接出现，
+  // 而不是等下一次 /api/runs 才从「复制」变成三个区域
+  if (globalRuns.length) renderHistory();
 }
 
 function stopPolling() {
