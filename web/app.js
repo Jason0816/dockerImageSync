@@ -92,7 +92,7 @@ const chartAxis = document.getElementById('chartAxis');
 const slowestList = document.getElementById('slowestList');
 const topRepoList = document.getElementById('topRepoList');
 
-let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG };
+let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG, defaultRegion: 'ap-southeast-1', primaryRegion: null };
 let pollTimer = null;
 let pollStartedAt = 0;
 let trackingActive = false;
@@ -331,6 +331,97 @@ function clearResult() {
   resultDiv.textContent = '';
 }
 
+/* ---------------- 同步完成后：各区域地址列表 ---------------- */
+
+let currentTargets = [];
+
+/** 后端返回的 targets -> [{ region,label,registry,address,primary }] */
+function setTargets(targets) {
+  currentTargets = Array.isArray(targets) ? targets : [];
+}
+
+/** 渲染地址列表；每行带「复制」按钮 */
+function renderTargets() {
+  const box = document.getElementById('targetsBox');
+  if (!box) return;
+
+  if (!currentTargets.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+
+  box.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'targets-head';
+  head.textContent = currentTargets.length > 1
+    ? `已同步到 ${currentTargets.length} 个区域`
+    : '已同步到的地址';
+  box.appendChild(head);
+
+  currentTargets.forEach((t) => {
+    const row = document.createElement('div');
+    row.className = 'target-row';
+
+    const region = document.createElement('span');
+    region.className = 'target-region';
+    region.textContent = t.primary ? `${t.label}（主）` : t.label;
+
+    const addr = document.createElement('span');
+    addr.className = 'target-addr';
+    addr.textContent = t.address;
+    addr.title = t.address;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'target-copy';
+    btn.textContent = '复制';
+    btn.addEventListener('click', async () => {
+      const ok = await copyText(t.address);
+      btn.textContent = ok ? '已复制' : '复制失败';
+      setTimeout(() => { btn.textContent = '复制'; }, 1500);
+    });
+
+    row.append(region, addr, btn);
+    box.appendChild(row);
+  });
+
+  box.hidden = false;
+}
+
+function hideTargets() {
+  const box = document.getElementById('targetsBox');
+  if (box) {
+    box.hidden = true;
+    box.innerHTML = '';
+  }
+}
+
+/** 复制文本，返回是否成功 */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (err) {
+    // 回落到 execCommand
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (err) {
+    return false;
+  }
+}
+
 function setBadge(kind, text) {
   statusBadge.className = `badge ${kind}`;
   statusBadge.textContent = text;
@@ -370,6 +461,88 @@ function setArch(value) {
   document.querySelectorAll('input[name="arch"]').forEach((input) => {
     input.checked = input.value === value;
   });
+}
+
+/* ---------------- 目标区域 / 分发 ---------------- */
+
+let distributeOptions = [];   // [{ id, label, registry, via }]
+
+/** 主区域（固定，由后端 /api/config 提供） */
+function primaryRegion() {
+  return scrollInfo.primaryRegion || {
+    id: 'ap-southeast-1',
+    label: '中国-香港',
+    registry: 'swr.ap-southeast-1.myhuaweicloud.com',
+  };
+}
+
+/** 当前主区域 id（固定，不再由用户选择） */
+function selectedRegion() {
+  return primaryRegion().id;
+}
+
+/** 当前区域的 registry 域名 */
+function regionRegistry() {
+  return primaryRegion().registry;
+}
+
+/** 用户勾选的分发目标 */
+function selectedDistribute() {
+  return Array.from(document.querySelectorAll('input[name="distribute"]:checked'))
+    .map((i) => i.value);
+}
+
+/** 渲染「分发到其他区域」多选；无可用目标时整块隐藏 */
+function renderDistributeChips(options) {
+  distributeOptions = Array.isArray(options) ? options : [];
+  const box = document.getElementById('distributeChips');
+  const group = document.getElementById('distributeGroup');
+  const hint = document.getElementById('distributeHint');
+  if (!box || !group) return;
+
+  box.innerHTML = '';
+
+  if (!distributeOptions.length) {
+    group.hidden = true;
+    return;
+  }
+  group.hidden = false;
+
+  distributeOptions.forEach((r) => {
+    const label = document.createElement('label');
+    label.className = 'chip';
+
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = 'distribute';
+    input.value = r.id;
+
+    const body = document.createElement('span');
+    body.className = 'chip-body';
+    const name = document.createElement('span');
+    name.className = 'chip-name';
+    name.textContent = r.label;
+    const desc = document.createElement('span');
+    desc.className = 'chip-desc';
+    desc.textContent = r.via ? `经 ${r.via} 中转` : r.registry;
+    desc.title = r.registry;
+    body.append(name, desc);
+
+    label.append(input, body);
+    box.appendChild(label);
+  });
+
+  if (hint) {
+    hint.textContent = '不选则只保留香港；勾选多个会依次分发';
+  }
+}
+
+/** 渲染主区域展示 */
+function renderPrimaryRegion(primary) {
+  const el = document.getElementById('primaryRegion');
+  if (!el || !primary) return;
+  el.textContent = `${primary.label}（${primary.registry}）`;
+  el.title = primary.registry;
 }
 
 function clearArchError() {
@@ -472,7 +645,8 @@ function renderPreview() {
   }
   const org = (orgInput.value || '').trim() || scrollInfo.defaultOrg;
   const tag = parsed.tag || DEFAULT_TAG;
-  previewTarget.textContent = `${scrollInfo.registry}/${org}/${parsed.repo}:${tag}`;
+  const registry = regionRegistry();
+  previewTarget.textContent = `${registry}/${org}/${parsed.repo}:${tag}`;
   scheduleSyncedCheck(arch);
 }
 
@@ -1471,7 +1645,11 @@ async function loadConfig() {
     if (data && data.ok) {
       scrollInfo.registry = data.registry || FALLBACK_REGISTRY;
       scrollInfo.defaultOrg = data.default_org || FALLBACK_ORG;
+      scrollInfo.defaultRegion = data.default_region || 'ap-southeast-1';
+      scrollInfo.primaryRegion = data.primary_region || null;
       if (!orgInput.value.trim()) orgInput.value = scrollInfo.defaultOrg;
+      renderPrimaryRegion(data.primary_region);
+      renderDistributeChips(data.distribute_regions || []);
       // 刻意不预选架构：默认值会让用户以为系统已替他选好，导致漏选
       renderPreview();
     }
@@ -1560,10 +1738,16 @@ async function pollStatus(runId, htmlUrl, destination) {
       }
 
       if (data.conclusion === 'success') {
-        showResult('success', `✅ 同步完成！已推送到 ${destination || 'SWR'}，可在 SWR 控制台查看。`);
+        const count = currentTargets.length;
+        showResult('success', count > 1
+          ? `✅ 同步完成！已同步到 ${count} 个区域，地址见下方。`
+          : `✅ 同步完成！已推送到 ${destination || 'SWR'}，可在 SWR 控制台查看。`);
+        renderTargets();
       } else if (data.conclusion === 'cancelled') {
+        hideTargets();
         showResult('error', '⚠️ 同步已被取消。');
       } else {
+        hideTargets();
         showResult('error', '❌ 同步失败，请打开 GitHub Actions 查看日志。');
       }
 
@@ -1588,6 +1772,7 @@ function startTracking(runId, htmlUrl, destination) {
   pollStartedAt = Date.now();
   trackingActive = true;
   clearResult();
+  hideTargets();
   openDrawer();
   stepList.innerHTML = '';
   setBadge('queued', '排队中');
@@ -1638,6 +1823,7 @@ if (archChips) {
   });
 }
 
+// 分发目标变化：只影响后续分发，主目标地址不变，无需刷新预览
 /* ---------------- 已同步提示交互 ---------------- */
 
 if (syncedCopy) {
@@ -1943,6 +2129,7 @@ form.addEventListener('submit', async (e) => {
   const source = sourceInput.value.trim();
   const org = orgInput.value.trim();
   const arch = selectedArch();
+  const distribute = selectedDistribute();
   const makePublic = isPublicInput ? isPublicInput.checked : true;
 
   if (!source) {
@@ -1972,7 +2159,11 @@ form.addEventListener('submit', async (e) => {
     const response = await apiFetch('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, org, arch, public: makePublic }),
+      body: JSON.stringify({
+        source, org, arch, distribute,
+        region: selectedRegion(),
+        public: makePublic,
+      }),
     });
 
     if (response.status === 401) {
@@ -1985,6 +2176,7 @@ form.addEventListener('submit', async (e) => {
     const data = await response.json();
 
     if (response.ok && data.ok) {
+      setTargets(data.targets);
       if (data.run_id) {
         const record = {
           runId: data.run_id,

@@ -502,6 +502,105 @@
       transition: box-shadow 0.2s;
     }
 
+    /* 目标区域：与架构 chips 同款视觉，但更紧凑（通常只有 2 个选项） */
+    .region-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .region-chips .chip { flex: 1 1 0; min-width: 0; }
+
+    .region-chips .chip-body { padding: 0.55rem 0.7rem; }
+
+    .region-chips .chip-name { font-size: 0.82rem; }
+
+    .region-chips .chip-desc {
+      font-size: 0.68rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 主区域：只读展示，不可选 */
+    .primary-region {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.55rem 0.7rem;
+      border-radius: 8px;
+      background: var(--locked-bg);
+      border: 1px solid var(--input-border);
+      font-size: 0.8rem;
+      color: var(--text-soft);
+    }
+
+    .primary-region::before {
+      content: "";
+      flex: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+    }
+
+    /* 同步完成后的各区域地址列表 */
+    .targets-box {
+      margin-top: 0.7rem;
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--card-bg);
+    }
+
+    .targets-head {
+      padding: 0.5rem 0.7rem;
+      font-size: 0.74rem;
+      color: var(--text-soft);
+      border-bottom: 1px solid var(--card-border);
+      background: var(--locked-bg);
+    }
+
+    .target-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.7rem;
+      border-top: 1px solid var(--card-border);
+      font-size: 0.76rem;
+    }
+
+    .target-row:first-of-type { border-top: none; }
+
+    .target-region {
+      flex: none;
+      min-width: 5.6em;
+      color: var(--text-soft);
+    }
+
+    .target-addr {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+    }
+
+    .target-copy {
+      flex: none;
+      padding: 0.18rem 0.5rem;
+      font-size: 0.7rem;
+      border-radius: 6px;
+      border: 1px solid var(--input-border);
+      background: transparent;
+      color: var(--text-soft);
+      cursor: pointer;
+    }
+
+    .target-copy:hover { color: var(--text); border-color: var(--accent); }
+
     .arch-chips.invalid {
       animation: chip-shake 0.4s ease;
       box-shadow: 0 0 0 2px var(--err-border);
@@ -1970,6 +2069,19 @@
           <div class="hint" id="orgHint">SWR 组织名，默认 ascend-sync；已锁定，解锁后可修改</div>
         </div>
 
+        <div class="form-group" id="regionGroup">
+          <label>主区域</label>
+          <div class="primary-region" id="primaryRegion">中国-香港</div>
+          <div class="hint">镜像先同步到香港（实测上传最快），再按需分发到其他区域</div>
+        </div>
+
+        <div class="form-group" id="distributeGroup" hidden>
+          <label id="distributeLabel">分发到其他区域</label>
+          <div class="region-chips" id="distributeChips" role="group"
+               aria-labelledby="distributeLabel"></div>
+          <div class="hint" id="distributeHint">不选则只保留香港；华东二需经北京四中转</div>
+        </div>
+
         <div class="form-group" id="archGroup">
           <label id="archLabel">目标架构 <span class="req" aria-hidden="true">*</span></label>
           <div class="arch-chips" id="archChips" role="radiogroup" aria-labelledby="archLabel"
@@ -2041,6 +2153,8 @@
       </form>
 
       <div id="result"></div>
+
+      <div class="targets-box" id="targetsBox" hidden></div>
 
       <div class="progress-bar" id="progressBar">
         <span class="pb-dot"></span>

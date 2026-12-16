@@ -2,10 +2,15 @@
 # key 必须与镜像地址中的 hostname 完全一致（不带 https://、不带路径）
 # 值使用 ${ENV_VAR} 占位符，由 GitHub Actions 环境变量注入
 
-# 华为云 SWR（必填）
+# 华为云 SWR（按目标区域各配一段；key 必须与目标 host 完全一致）
 swr.cn-east-4.myhuaweicloud.com:
   username: ${SWR_USERNAME}
   password: ${SWR_PASSWORD}
+
+# 中国-香港
+swr.ap-southeast-1.myhuaweicloud.com:
+  username: ${HK_SWR_USERNAME}
+  password: ${HK_SWR_PASSWORD}
 
 # 以下仅在同步私有源镜像时保留，公有镜像可删除
 docker.io:
