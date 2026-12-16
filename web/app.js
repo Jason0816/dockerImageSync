@@ -45,7 +45,12 @@ const submitBtn = document.getElementById('submitBtn');
 const resultDiv = document.getElementById('result');
 const previewTarget = document.getElementById('previewTarget');
 const copyBtn = document.getElementById('copyBtn');
-const progressDiv = document.getElementById('progress');
+const progressDiv = document.getElementById('progressDrawer');
+const drawerBackdrop = document.getElementById('drawerBackdrop');
+const drawerClose = document.getElementById('drawerClose');
+const progressBar = document.getElementById('progressBar');
+const progressBarText = document.getElementById('progressBarText');
+const progressBarBtn = document.getElementById('progressBarBtn');
 const statusBadge = document.getElementById('statusBadge');
 const stepList = document.getElementById('stepList');
 const runLink = document.getElementById('runLink');
@@ -59,6 +64,7 @@ const refreshHistoryBtn = document.getElementById('refreshHistory');
 let scrollInfo = { registry: FALLBACK_REGISTRY, defaultOrg: FALLBACK_ORG };
 let pollTimer = null;
 let pollStartedAt = 0;
+let trackingActive = false;
 
 /* ---------------- 主题（亮 / 暗 / 跟随系统） ---------------- */
 
@@ -169,6 +175,7 @@ function setLoginMsg(message) {
 
 function showLogin(message) {
   appView.classList.remove('visible');
+  document.body.classList.remove('app-mode');
   loginView.style.display = 'block';
   setLoginMsg(message || '');
   if (!IS_FILE_PROTOCOL) passwordInput.focus();
@@ -177,7 +184,42 @@ function showLogin(message) {
 function showApp() {
   loginView.style.display = 'none';
   appView.classList.add('visible');
+  document.body.classList.add('app-mode');
   renderPreview();
+}
+
+/* ---------------- 进度抽屉 ---------------- */
+
+function drawerIsOpen() {
+  return Boolean(progressDiv && progressDiv.classList.contains('open'));
+}
+
+function openDrawer() {
+  if (!progressDiv) return;
+  progressDiv.classList.add('open');
+  progressDiv.setAttribute('aria-hidden', 'false');
+  if (drawerBackdrop) drawerBackdrop.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  hideBar();
+}
+
+function closeDrawer() {
+  if (!progressDiv) return;
+  progressDiv.classList.remove('open');
+  progressDiv.setAttribute('aria-hidden', 'true');
+  if (drawerBackdrop) drawerBackdrop.classList.remove('open');
+  document.body.style.overflow = '';
+  if (trackingActive) showBar('正在同步…');
+}
+
+function showBar(text) {
+  if (!progressBar) return;
+  if (progressBarText) progressBarText.textContent = text || '正在同步…';
+  progressBar.classList.add('visible');
+}
+
+function hideBar() {
+  if (progressBar) progressBar.classList.remove('visible');
 }
 
 /** 统一带上登录令牌的 fetch */
@@ -192,6 +234,9 @@ function apiFetch(path, options = {}) {
 function handleUnauthorized(message) {
   clearToken();
   stopPolling();
+  trackingActive = false;
+  closeDrawer();
+  hideBar();
   showLogin(message || '登录已过期，请重新登录');
 }
 
@@ -248,6 +293,11 @@ function upsertHistory(entry) {
 function showResult(type, message) {
   resultDiv.className = type;
   resultDiv.textContent = message;
+}
+
+function clearResult() {
+  resultDiv.className = '';
+  resultDiv.textContent = '';
 }
 
 function setBadge(kind, text) {
@@ -616,7 +666,8 @@ async function pollStatus(runId, htmlUrl, destination) {
     if (resp.status === 404) {
       stopPolling();
       try { localStorage.removeItem(LAST_RUN_KEY); } catch { /* ignore */ }
-      progressDiv.classList.remove('visible');
+      closeDrawer();
+      hideBar();
       showResult('error', '找不到这次运行记录（可能已被 GitHub 清理），请重新触发同步。');
       return;
     }
@@ -661,36 +712,42 @@ async function pollStatus(runId, htmlUrl, destination) {
       } else {
         showResult('error', '❌ 同步失败，请打开 GitHub Actions 查看日志。');
       }
+
+      trackingActive = false;
+      hideBar();
       return;
     }
 
-    showResult('loading', '正在同步，进度会自动更新…');
+    if (!drawerIsOpen()) showBar(text);
+    clearResult();
     pollTimer = setTimeout(() => pollStatus(runId, data.html_url || htmlUrl, destination), POLL_INTERVAL_MS);
   } catch (err) {
     pollTimer = setTimeout(() => pollStatus(runId, htmlUrl, destination), POLL_INTERVAL_MS * 2);
-    showResult('loading', `获取进度失败，稍后重试：${err.message}`);
+    const message = `获取进度失败，正在重试…`;
+    if (drawerIsOpen()) showResult('loading', message);
+    else showBar(message);
   }
 }
 
 function startTracking(runId, htmlUrl, destination) {
   stopPolling();
   pollStartedAt = Date.now();
-  progressDiv.classList.add('visible');
+  trackingActive = true;
+  clearResult();
+  openDrawer();
   stepList.innerHTML = '';
   setBadge('queued', '排队中');
   progressTitle.textContent = '同步进度';
   if (htmlUrl) runLink.href = htmlUrl;
   runLink.style.display = htmlUrl ? 'inline-block' : 'none';
-  showResult('loading', destination ? `已触发同步：${destination}` : '已触发同步，正在获取进度…');
   pollStatus(runId, htmlUrl, destination);
 }
 
-/** 刷新后恢复上次同步的进度 */
+/** 刷新后恢复上次同步的进度（默认只显示状态条，不主动弹出抽屉） */
 async function restoreLastRun() {
   const last = loadLastRun();
   if (!last) return;
 
-  progressDiv.classList.add('visible');
   stepList.innerHTML = '';
   setBadge('queued', '查询中…');
   progressTitle.textContent = '上次同步';
@@ -698,9 +755,9 @@ async function restoreLastRun() {
     runLink.href = last.htmlUrl;
     runLink.style.display = 'inline-block';
   }
-  if (last.destination) {
-    showResult('loading', `上次同步：${last.destination}`);
-  }
+
+  trackingActive = true;
+  showBar(last.conclusion ? '上次同步已结束' : '正在同步…');
 
   pollStartedAt = Date.now();
   pollStatus(last.runId, last.htmlUrl, last.destination);
@@ -820,9 +877,19 @@ loginForm.addEventListener('submit', async (e) => {
 logoutBtn.addEventListener('click', () => {
   clearToken();
   stopPolling();
-  progressDiv.classList.remove('visible');
+  trackingActive = false;
+  closeDrawer();
+  hideBar();
   showResult('error', '已退出登录。');
   showLogin('已退出登录');
+});
+
+if (drawerClose) drawerClose.addEventListener('click', closeDrawer);
+if (drawerBackdrop) drawerBackdrop.addEventListener('click', closeDrawer);
+if (progressBarBtn) progressBarBtn.addEventListener('click', openDrawer);
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && drawerIsOpen()) closeDrawer();
 });
 
 if (historySearch) {
@@ -867,7 +934,8 @@ form.addEventListener('submit', async (e) => {
 
   submitBtn.disabled = true;
   submitBtn.textContent = '触发中…';
-  progressDiv.classList.remove('visible');
+  closeDrawer();
+  hideBar();
   showResult('loading', '正在触发同步任务…');
 
   try {
@@ -887,7 +955,6 @@ form.addEventListener('submit', async (e) => {
     const data = await response.json();
 
     if (response.ok && data.ok) {
-      progressDiv.classList.add('visible');
       if (data.run_id) {
         const record = {
           runId: data.run_id,
