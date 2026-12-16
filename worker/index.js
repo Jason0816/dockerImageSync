@@ -1052,6 +1052,26 @@ async function handleRuns(env, url) {
       } catch (err) {
         console.error('runs regions lookup failed:', err && err.message);
       }
+
+      // 懒回写：把 GitHub 的最终结论同步进 D1，避免索引里 conclusion 长期为 NULL
+      // （recordSyncStart 只写初始状态，没有其它回写路径）
+      try {
+        const finished = runs.filter((r) => r.status === 'completed' && r.conclusion);
+        if (finished.length) {
+          const stmt = env.DB.prepare(
+            `UPDATE syncs
+                SET conclusion = ?2, duration_seconds = ?3, finished_at = ?4
+              WHERE run_id = ?1
+                AND (conclusion IS NULL OR conclusion != ?2)`
+          );
+          const batch = finished.map((r) =>
+            stmt.bind(r.id, r.conclusion, r.duration_seconds, new Date().toISOString())
+          );
+          await env.DB.batch(batch);
+        }
+      } catch (err) {
+        console.error('runs conclusion backfill failed:', err && err.message);
+      }
     }
 
     return jsonResponse(env, { ok: true, runs });
