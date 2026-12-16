@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""用 skopeo 同步镜像（替代 image-syncer）。
+"""用 skopeo 同步镜像。
 
-为什么换：image-syncer v1.5.5 遇到含 attestation（unknown/unknown）的 OCI index
-会在类型断言处 panic，且 panic 被协程池吞掉 → 显示成功但镜像没同步。
-skopeo 能正确处理这类镜像，并可按平台列表精确裁剪。
+选它的原因：能正确处理含 attestation（unknown/unknown）的 OCI index，
+并可用平台列表精确裁剪架构（`--multi-arch` + `--strip-removed-platforms`）。
 
 读取 images.yaml（`源: 目标`）与 auth.yaml（host → 凭证），
 逐条通过容器镜像执行 skopeo copy（容器镜像保证版本含 --strip-removed-platforms）。

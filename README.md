@@ -21,6 +21,7 @@
 - [工作原理](#工作原理)
 - [使用指南](#使用指南)
   - [选择目标架构](#选择目标架构)
+  - [目标区域与分发](#目标区域与分发)
   - [历史记录与搜索](#历史记录与搜索)
   - [管理员模式](#管理员模式)
 - [自部署](#自部署)
@@ -74,11 +75,12 @@
 - **架构必选**：网页上没有默认值，未选择无法提交，避免"忘了选导致拉错架构"
 - **看得见进度**：排队 / 执行中 / 逐步状态 / 成功失败，刷新不丢
 - **失败有中文结论**：日志分类成「地址错误 / tag 不存在 / 架构不匹配 / 被限流 / 网络故障」，写入 Job Summary
-- **无人值守**：连续 30 分钟没有新层完成（看门狗）自动终止，不会白跑一夜
+- **无人值守**：看门狗监控网络增量，连续 30 分钟几乎无传输才终止——不会误杀正在传大层的任务，也不会白跑一夜
 - **全局历史 + 搜索**：记录存 Cloudflare D1，不受 GitHub 90 天保留期限制，可按镜像名 / tag / 架构搜索
 - **同步统计**：侧栏底部常驻「近 30 天 N 次 · 成功率 · 均耗时」+ 迷你趋势图，点开看每日趋势、最慢 3 次、同步最多的镜像
 - **重复同步提醒**：填完地址后若该镜像已成功同步过，直接提示「无需重复同步，可复制地址使用」，省掉一次无意义的搬运
 - **管理员可清理**：管理员口令登录后可单条或批量删除历史记录，并保留可审计的软删除标记
+- **跨区域分发**：主镜像先落到中国-香港（实测比直推华东二快 50–100 倍），再由 SWR 服务端分发到北京四 / 华东二，页面可按区域复制地址
 
 ---
 
@@ -137,19 +139,41 @@ docker pull swr.cn-east-4.myhuaweicloud.com/ascend-sync/nginx:1.25.3
 
 ```text
 浏览器（静态页面 + 口令登录）
-   │  POST /api/sync { source, org, arch, public }
+   │  POST /api/sync { source, org, arch, distribute, public }
    ▼
-Cloudflare Worker ── D1（历史索引，可选）
+Cloudflare Worker ── D1（历史索引 + 各区域状态）
    │  POST /repos/{repo}/actions/workflows/sync-images.yml/dispatches
    ▼
-GitHub Actions
+GitHub Actions（skopeo 执行）
    │  1. 根据 inputs 生成 images.yaml
-   │  2. 下载 image-syncer 并执行（--arch 过滤平台）
-   │  3. 失败则分类日志，写入 Job Summary
-   │  4. 成功后调用 SWR API 把仓库设为公开
+   │  2. skopeo 拉取 + 推送到主区域（中国-香港），按平台裁剪架构
+   │  3. 调 SWR 手动同步 API 分发：香港 → 北京四 → 华东二
+   │  4. 各区域仓库设为公开
+   │  5. 写 Job Summary，并把各区域结果回报给 Worker
    ▼
-华为云 SWR  ←── image-syncer ──→  Docker Hub / quay.io
+华为云 SWR（香港 / 北京四 / 华东二）  ←── skopeo ──→  Docker Hub / quay.io
 ```
+
+**为什么主区域固定香港**
+
+实测同一台 GitHub runner（美国）推送到不同区域的带宽差异极大：
+
+| 目标区域 | 实测上传速度 | 8.4 GB 镜像耗时 |
+|---|---|---|
+| 华东二（芜湖） | 0.2 – 0.5 MB/s | 5 – 12 小时，经常跑不完 |
+| **中国-香港** | **20 – 28 MB/s** | **3 – 9 分钟** |
+
+所以同步链路设计为「先落到香港，再在华为云内部跨区域分发」。跨区域分发走 SWR 服务端复制，不消耗 runner 带宽。
+
+**跨区域分发的方向限制**（实测，非文档）：
+
+| 方向 | 是否支持 |
+|---|---|
+| 香港 → 北京四 | ✅ |
+| 北京四 → 华东二 | ✅ |
+| **香港 → 华东二** | ❌ 返回 `400 Invalid param` |
+
+因此华东二必须是两跳（香港 → 北京四 → 华东二），代码里已固化这个链路。
 
 **职责边界**
 
@@ -179,7 +203,20 @@ GitHub Actions
 uname -m        # x86_64 → amd64；aarch64 → arm64
 ```
 
-选错架构会怎样：镜像没有该平台时 `image-syncer` 会静默跳过（日志 `no manifest fits`），工作流会**显式判定失败**并在 Job Summary 里提示切换架构，不会假装成功。
+选错架构会怎样：镜像没有该平台时 skopeo 会报 `no image found in manifest list for architecture`，工作流**显式判定失败**并在 Job Summary 里给出可读原因，不会假装成功。
+
+### 目标区域与分发
+
+主区域固定为**中国-香港**，页面上不可选。表单下方可以勾选分发目标：
+
+| 勾选 | 实际链路 | 说明 |
+|---|---|---|
+| 都不勾 | 香港 | 最快，只推主区域 |
+| 北京四 | 香港 → 北京四 | 一跳 |
+| 华东二 | 香港 → 北京四 → 华东二 | 两跳，华东二必须经北京四中转 |
+| 两个都勾 | 香港 → 北京四 → 华东二 | 串行执行，同一份数据在两跳间复用 |
+
+同步成功后，页面底部会列出**每个区域各自的地址**，各带一个复制按钮；只有该区域真正完成时才可点，未完成/失败的按钮置灰并说明原因。
 
 ### 历史记录与搜索
 
@@ -329,7 +366,7 @@ EOF
 
 1. 打开实例地址，用 `APP_PASSWORD` 登录
 2. 提交一个公开镜像，例如 `docker.io/library/hello-world:latest`，架构选 `amd64`
-3. 到 GitHub Actions 确认三个步骤通过：`Generate images.yaml from inputs` / `Run image-syncer` / `Set SWR repositories public`
+3. 到 GitHub Actions 确认关键步骤通过：`Generate images.yaml from inputs` / `Run skopeo sync` / `Sync to 北京四` / `Sync to 华东二` / `Set SWR repositories public`
 4. 回到页面确认显示成功；SWR 控制台能看到镜像，且可匿名 `docker pull`
 
 **接口**
@@ -365,14 +402,14 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker>/api/config
 **Cloudflare 侧**
 
 - [ ] Worker 部署成功，访问地址可打开
-- [ ] Secrets：`GITHUB_REPO`、`WORKFLOW_ID`、`GITHUB_TOKEN`、`APP_PASSWORD`
+- [ ] Secrets：`GITHUB_REPO`、`WORKFLOW_ID`、`GITHUB_TOKEN`、`APP_PASSWORD`、`REPORT_TOKEN`
 - [ ] （可选）`ADMIN_PASSWORD`、D1 绑定
 - [ ] 未登录访问 `/api/config` 返回 401
 
 **端到端**
 
 - [ ] 能登录并看到全局历史
-- [ ] 触发一次同步，Actions 三个步骤状态正常
+- [ ] 触发一次同步，`Run skopeo sync` / `Sync to 北京四` / `Sync to 华东二` 状态正常
 - [ ] SWR 里有镜像；公开仓库可匿名 `docker pull`
 - [ ] （若启用 D1）搜索框能查到刚才那次同步
 
@@ -387,26 +424,34 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker>/api/config
 | 参数 | 必填 | 说明 |
 |---|---|---|
 | `source` | ✅ | 源镜像地址，可带 tag |
-| `destination` | ✅ | 目标镜像地址（由 Worker 生成，一般无需手填） |
+| `destination` | ✅ | 主区域目标地址（由 Worker 生成，一般无需手填） |
 | `tags` | ⬜ | 逗号分隔 tag；留空＝按源地址 tag（无 tag 则全量）；`all` 强制全量 |
 | `arch` | ⬜ | `amd64` / `arm64` / `all`，**网页上必选无默认值**；不传时工作流回落到 `amd64` |
 | `public` | ⬜ | 同步后是否设为公开，默认 `true` |
-| `stall_timeout` | ⬜ | 无进展判定阈值（分钟），默认 `30` |
+| `proc` | ⬜ | 并发任务数，默认 `6`（SKOPEO 按镜像并发，单个镜像内部再按层并行） |
+| `stall_timeout` | ⬜ | 无进展判定阈值（分钟），默认 `30`。**按网络增量判定**，不是按日志 |
+| `distribute_regions` | ⬜ | 分发目标，逗号分隔：`cn-north-4`（北京四）/ `cn-east-4`（华东二）。留空只推香港 |
+| `region` | ⬜ | 主区域标识，仅用于日志 |
+| `diagnose` | ⬜ | 同步前跑一次链路测速（下载 / 单连接上传 / 4 并发上传） |
+| `diagnose_only` | ⬜ | 只测速不同步，跑完自动结束 |
 
-> `all` 的语义是「全部平台」，但实现上等价于 `--arch amd64 --arch arm64`，**不会**同步 386 / ppc64le / riscv64 / s390x。
+> `arch=all` 的语义是「全部平台」，实现上用 `--multi-arch linux/amd64,linux/arm64 --strip-removed-platforms`，**只保留 amd64 + arm64**，并顺带剔除 attestation（`unknown/unknown`）条目。
+
+> `distribute_regions` 里如果包含 `cn-east-4`，工作流会自动补上 `cn-north-4` 作为中转（香港 → 华东二 直连不被 SWR 支持）。
 
 ### Worker 环境变量
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
 | `GITHUB_REPO` | ✅ | `owner/repo` |
-| `WORKFLOW_ID` | ✅ | `sync-images.yml` |
+| `WORKFLOW_ID` | ✅ | `sync-images.yml`（skopeo 版工作流） |
 | `GITHUB_TOKEN` | ✅ | Fine-grained Token（Actions / Contents / Workflows） |
 | `APP_PASSWORD` | ✅ | 访问口令（未配置时接口返回 500，避免裸奔） |
 | `ADMIN_PASSWORD` | ⬜ | 管理员口令；未配置时删除接口返回 501，功能关闭 |
 | `SUPPORT_CONTACT` | ⬜ | 页面底部展示的联系方式（如 WeLink 工号）。由公开接口 `/api/support` 返回，**不要写进源码**；未配置时该行自动隐藏 |
 | `SUPPORT_CHANNEL` | ⬜ | 联系方式渠道名，默认 `Welink` |
-| `SWR_REGISTRY` | ⬜ | 目标 Registry，默认 `swr.cn-east-4.myhuaweicloud.com` |
+| `SWR_REGION` | ⬜ | 主区域，默认 `ap-southeast-1`（中国-香港） |
+| `REPORT_TOKEN` | ⬜ | 工作流回传区域结果用的令牌；**配置后 `/api/report` 才可用**，与 GitHub Secret 同名同值 |
 | `SWR_ORG` | ⬜ | 默认组织，默认 `ascend-sync` |
 | `ALLOWED_ORIGIN` | ⬜ | CORS 白名单，默认 `*` |
 
@@ -426,9 +471,9 @@ npx wrangler d1 execute image-sync-index --remote --file=schema.sql
 npx wrangler deploy
 ```
 
-**表结构**（`worker/schema.sql`）：`source` / `destination` 存**完整地址**；`registry` / `org` / `repo` / `tag` 是派生列（便于查询）；另有 `arch`、`conclusion`、`duration_seconds`、`created_at`、`finished_at`、`deleted_at`。
+**表结构**（`worker/schema.sql`）：`source` / `destination` 存**完整地址**；`registry` / `org` / `repo` / `tag` 是派生列（便于查询）；另有 `arch`、`conclusion`、`duration_seconds`、`created_at`、`finished_at`、`deleted_at`、`regions`（本次同步到的区域）与 `region_status`（每区域 JSON：`[{id, ok, secs}]`）。
 
-**写入时机**：触发成功后写入一条（`conclusion` 为空），前端轮询到结束时回填结论与耗时。
+**写入时机**：触发成功时写入一条（`conclusion` 为空）；前端拉取 `/api/runs` 时把 GitHub 的最终结论回写到 `conclusion` / `duration_seconds` / `finished_at`；工作流结束前会 POST `/api/report` 把每个区域的真实结果写进 `region_status`。
 
 **回填已有历史**：从 GitHub 分页读取运行记录，解析 `run-name` 里的 `Sync <源> → <目标> [arch]` 后写入：
 
@@ -455,12 +500,19 @@ npx wrangler d1 execute image-sync-index --remote \
 
 ### auth.yaml
 
-image-syncer 的认证文件。**key 必须与镜像地址中的 hostname 完全一致**（不带 `https://`、不带路径），值通过环境变量注入：
+skopeo 的认证来源。**key 必须与镜像地址中的 hostname 完全一致**（不带 `https://`、不带路径），值通过环境变量注入：
 
 ```yaml
+# 主区域（中国-香港）
+swr.ap-southeast-1.myhuaweicloud.com:
+  username: ${HK_SWR_USERNAME}
+  password: ${HK_SWR_PASSWORD}
+
+# 华东二（芜湖）
 swr.cn-east-4.myhuaweicloud.com:
   username: ${SWR_USERNAME}
   password: ${SWR_PASSWORD}
+
 docker.io:
   username: ${SOURCE_DOCKERHUB_USER}
   password: ${SOURCE_DOCKERHUB_PASS}
@@ -472,7 +524,8 @@ ghcr.io:
   password: ${SOURCE_GHCR_PASS}
 ```
 
-> 目标区域不是 `cn-east-4` 时，必须同步修改这里的 key，否则认证失败。
+> **每个要推送的区域都要有一段**，key 与目标地址的 hostname 逐字一致；缺哪段就认证失败。
+> 注意：跨区域分发（香港→北京四→华东二）由 SWR 服务端完成，不需要 runner 持有目标区域的 docker 凭证，只有主区域（香港）需要。
 
 **关于 ghcr.io 凭证**：GitHub Container Registry 对**匿名拉取**有较严格的限速，拉取 GB 级镜像时会非常慢（实测匿名约 1.6 MB/s）。配置只读凭证后实测提升到约 7.5 MB/s：
 
@@ -488,7 +541,7 @@ ghcr.io:
 | `SOURCE_GHCR_USER` | GitHub 用户名 |
 | `SOURCE_GHCR_PASS` | `ghp_xxx`（classic PAT） |
 
-> 注意：Secret 只是存起来，还必须同时改 `auth.yaml`（上面这段）和工作流 `Run image-syncer` 步骤的 `env:` 透传，否则变量进不到容器里。
+> 注意：Secret 只是存起来，还必须同时改 `auth.yaml`（上面这段）和工作流 `Run skopeo sync` 步骤的 `env:` 透传，否则变量进不到容器里。
 
 ---
 
@@ -535,7 +588,7 @@ ghcr.io:
 
 先分清两种情况：
 
-1. **正常慢**：跨境拉取实测约 3–4 MB/s，6.7GB 镜像约需 18–20 分钟。image-syncer 只在每个层传完后打日志，单个大层（比如 4GB）在传输过程中会长时间没有输出
+1. **正常慢**：跨境上传是主要瓶颈。skopeo 在传输单个大层时**不会输出任何日志**（4 GB 的层可以静默十几分钟），所以工作流的看门狗不是看日志，而是监控网络增量：连续 `stall_timeout`（默认 30）分钟每分钟增量低于 1 MiB 才判定卡住
 2. **真的卡死**：连接挂住、不报错也不前进。工作流内置看门狗，连续 `stall_timeout`（默认 30 分钟）没有新层完成就自动终止并标红
 
 看门狗误判时（单层超过 10GB 且链路慢），把 `stall_timeout` 调大重跑即可。**已完成的层会留在 SWR 中，重跑自动跳过。**
@@ -558,7 +611,7 @@ Docker Hub 对匿名拉取按 IP 限流（GitHub runner 共享出口）。配置
 
 **架构选错了会怎样？**
 
-镜像没有该平台时 `image-syncer` 会跳过（日志 `no manifest fits`）并以 0 退出。工作流已显式检测：`Run image-syncer` 步骤**失败**，Job Summary 写明「镜像没有提供 xx 平台的 manifest」。
+镜像没有该平台时 skopeo 会直接报错（`no image found in manifest list for architecture`），`Run skopeo sync` 步骤**失败**，Job Summary 给出可读原因。
 
 > 区分：**tag 不存在**会直接报错失败；**架构不匹配**原本是静默跳过，现已改为显式失败。
 
@@ -623,8 +676,8 @@ Token 没有 D1 权限。在 Cloudflare API Token 里给 Account 增加 `D1: Edi
 ├── .dsh/skills/deploy-image-sync/      # 部署技能（Agent 辅助自部署）
 │   ├── SKILL.md
 │   └── references/                     # cloudflare / huaweicloud / troubleshooting
-├── .github/workflows/sync-images.yml   # 同步工作流
-├── auth.yaml                           # image-syncer 认证（环境变量占位）
+├── .github/workflows/sync-images.yml  # skopeo 同步 + 跨区域分发   # 同步工作流
+├── auth.yaml                           # SWR 认证（环境变量占位）
 ├── images.yaml                         # 默认同步规则（运行时被覆盖）
 ├── CONTRIBUTING.md                     # 提交信息与验证规范
 ├── scripts/

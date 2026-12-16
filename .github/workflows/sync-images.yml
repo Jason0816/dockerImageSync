@@ -1,3 +1,8 @@
+# 镜像同步工作流（skopeo 引擎）
+#
+# 用 skopeo 执行拉取与推送，能正确处理含 attestation（unknown/unknown）的 OCI index，
+# 并可用平台列表 + --strip-removed-platforms 精确裁剪架构。
+
 name: Sync Container Images
 run-name: Sync ${{ inputs.source }} → ${{ inputs.destination }} [${{ inputs.arch == 'all' && 'amd64+arm64' || (inputs.arch || 'amd64') }}]
 
@@ -5,57 +10,51 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: '源镜像地址（可带 tag），如 docker.io/library/nginx:1.25.3 或 quay.io/prometheus/node-exporter:v1.7.0'
+        description: '源镜像地址（可带 tag）'
         required: true
         type: string
       destination:
-        description: '目标镜像地址，如 swr.cn-east-4.myhuaweicloud.com/your-org/nginx:1.25.3'
+        description: '目标镜像地址'
         required: true
         type: string
       tags:
-        description: '可选：逗号分隔 tag 列表。留空时：源地址带 tag 则只同步该 tag，不带 tag 则同步全部 tag；填 all 强制同步全部 tag'
+        description: '可选：逗号分隔 tag 列表；留空=按源地址 tag；all=强制全量'
         required: false
         type: string
         default: ''
       arch:
-        description: '同步的 CPU 架构：amd64 / arm64 / all（全部平台 = 仅 amd64 + arm64）'
+        description: '目标架构：amd64 / arm64 / all（all = 仅 amd64 + arm64）'
         required: false
         type: string
         default: 'amd64'
       public:
-        description: '同步完成后是否把镜像设为公开：true / false（默认 true）'
+        description: '同步后是否设为公开：true / false'
         required: false
         type: string
         default: 'true'
-      stall_timeout:
-        description: '无进展判定阈值（分钟）：连续这么久没有新层完成就自动终止（默认 30；超大镜像可调大）'
-        required: false
-        type: string
-        default: '30'
-      diagnose:
-        description: '可选：先跑一次链路测速（下载/上传各采样 200MB），用于排查同步过慢（true / false）'
-        required: false
-        type: string
-        default: 'false'
-      diagnose_only:
-        description: '可选：只做链路测速，不同步镜像（true / false）。用于快速判断当前跨境链路是否可用'
-        required: false
-        type: string
-        default: 'false'
       proc:
-        description: '并发传输任务数（默认 12）。跨境上行慢时可调大（8-16），受 SWR 限制不建议超过 16'
+        description: '并发任务数（默认 6）'
         required: false
         type: string
-        default: '12'
+        default: '6'
       region:
-        description: '目标 SWR 区域（仅用于日志标识；实际目标由 destination 决定）'
+        description: '目标 SWR 区域（仅日志标识）'
+        required: false
+        type: string
+        default: ''
+      distribute_regions:
+        description: '分发目标（逗号分隔）：cn-north-4=北京四 / cn-east-4=华东二。留空只推香港'
         required: false
         type: string
         default: ''
 
+env:
+  SKOPEO_IMAGE: 'quay.io/skopeo/stable:v1.25'
+
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -72,7 +71,6 @@ jobs:
           echo "  Destination: $DESTINATION"
           echo "  Tags:        ${TAGS:-(auto)}"
 
-          # 去掉地址末尾的 tag（保留 registry 端口，如 registry:5000/org/img）
           strip_tag() {
             local addr="$1"
             if [[ "$addr" =~ ^([^:]+):([^:/]+)$ ]]; then
@@ -82,7 +80,6 @@ jobs:
             fi
           }
 
-          # 提取地址中已有的 tag，没有则输出空串
           extract_tag() {
             local addr="$1"
             if [[ "$addr" =~ ^[^:]+:([^:/]+)$ ]]; then
@@ -97,25 +94,21 @@ jobs:
           SOURCE_TAG=$(extract_tag "$SOURCE")
 
           if [ "$TAGS" = "all" ]; then
-            # 1) 显式 all：强制同步全部 tag（忽略源地址里的 tag）
             echo "Mode: all tags (forced)"
             printf '%s: %s\n' "$SOURCE_BASE" "$DEST_BASE" > images.yaml
           elif [ -n "$TAGS" ]; then
-            # 2) 显式指定 tag 列表
             echo "Mode: explicit tags ($TAGS)"
             : > images.yaml
             IFS=',' read -ra TAG_ARRAY <<< "$TAGS"
             for tag in "${TAG_ARRAY[@]}"; do
-              tag=$(echo "$tag" | xargs)  # trim whitespace
+              tag=$(echo "$tag" | xargs)
               [ -z "$tag" ] && continue
               printf '%s:%s: %s:%s\n' "$SOURCE_BASE" "$tag" "$DEST_BASE" "$tag" >> images.yaml
             done
           elif [ -n "$SOURCE_TAG" ]; then
-            # 3) 源地址自带 tag 且未指定 tags：只同步这个 tag（默认行为）
             echo "Mode: single tag from source address ($SOURCE_TAG)"
             printf '%s:%s: %s:%s\n' "$SOURCE_BASE" "$SOURCE_TAG" "$DEST_BASE" "$SOURCE_TAG" > images.yaml
           else
-            # 4) 源地址不带 tag 且未指定 tags：同步全部 tag
             echo "Mode: all tags"
             printf '%s: %s\n' "$SOURCE_BASE" "$DEST_BASE" > images.yaml
           fi
@@ -124,37 +117,47 @@ jobs:
           cat images.yaml
           echo "-----------------------------"
 
-      - name: Write job summary
-        if: always()
+      - name: Parse destination
+        id: parse_dest
         shell: bash
         run: |
-          {
-            echo "### 同步规则"
-            echo '```yaml'
-            cat images.yaml 2>/dev/null || echo "(未生成)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          date +%s > /tmp/job-start
+          DEST=$(grep -v '^[[:space:]]*#' images.yaml \
+            | sed '/^[[:space:]]*$/d' \
+            | awk -F': ' '{print $2}' \
+            | head -1)
+          if [ -z "$DEST" ]; then
+            echo "::error title=无法解析目标::images.yaml 中没有目标地址"
+            exit 1
+          fi
+          echo "destination=$DEST" >> "$GITHUB_OUTPUT"
+          echo "解析到目标: $DEST"
 
-      - name: Diagnose network link
-        if: github.event.inputs.diagnose == 'true' || github.event.inputs.diagnose_only == 'true'
+      # 分发与「设为公开」都依赖华为云 SDK，统一在这里安装一次。
+      # 注意：这一步不能带 continue-on-error —— 装不上就说明后续步骤必然失败，
+      # 应该直接让整个 job 报错，而不是被后续的 continue-on-error 掩盖。
+      - name: Install Huawei Cloud SDK
         shell: bash
-        continue-on-error: true
-        env:
-          SOURCE: ${{ github.event.inputs.source }}
-          SWR_REGISTRY: ${{ vars.SWR_REGISTRY || 'swr.cn-east-4.myhuaweicloud.com' }}
-          SWR_ORG: ${{ vars.SWR_ORG || 'ascend-sync' }}
-          SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
-          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
-          SOURCE_DOCKERHUB_USER: ${{ secrets.SOURCE_DOCKERHUB_USER }}
-          SOURCE_DOCKERHUB_PASS: ${{ secrets.SOURCE_DOCKERHUB_PASS }}
-          SOURCE_QUAY_USER: ${{ secrets.SOURCE_QUAY_USER }}
-          SOURCE_QUAY_PASS: ${{ secrets.SOURCE_QUAY_PASS }}
-          SOURCE_GHCR_USER: ${{ secrets.SOURCE_GHCR_USER }}
-          SOURCE_GHCR_PASS: ${{ secrets.SOURCE_GHCR_PASS }}
-        run: python3 scripts/diagnose_network.py
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check \
+            huaweicloudsdkcore huaweicloudsdkswr pyyaml
+          python3 -c "import huaweicloudsdkcore, huaweicloudsdkswr, yaml; print('SDK 就绪')"
 
-      - name: Run image-syncer
-        if: github.event.inputs.diagnose_only != 'true'
+      - name: Prepare skopeo
+        shell: bash
+        run: |
+          echo "=== 拉取 skopeo 镜像 ==="
+          docker pull "$SKOPEO_IMAGE"
+          echo "=== 版本 ==="
+          docker run --rm "$SKOPEO_IMAGE" --version
+          echo "=== 是否支持 --strip-removed-platforms ==="
+          if docker run --rm "$SKOPEO_IMAGE" copy --help 2>&1 | grep -q 'strip-removed-platforms'; then            echo "支持 ✅"
+          else
+            echo "不支持 ❌（all 架构会失败）"
+          fi
+
+      - name: Run skopeo sync
         shell: bash
         env:
           SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
@@ -168,145 +171,95 @@ jobs:
           SOURCE_GHCR_USER: ${{ secrets.SOURCE_GHCR_USER }}
           SOURCE_GHCR_PASS: ${{ secrets.SOURCE_GHCR_PASS }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
           ARCH="${{ github.event.inputs.arch }}"
-          if [ -z "$ARCH" ]; then
-            ARCH="amd64"
-          fi
-
-          VERSION="v1.5.5"
-          echo "Downloading image-syncer ${VERSION} ..."
-          curl -fsSL -o image-syncer.tar.gz \
-            "https://github.com/AliyunContainerService/image-syncer/releases/download/${VERSION}/image-syncer-${VERSION}-linux-amd64.tar.gz"
-          tar -xzf image-syncer.tar.gz image-syncer
-          chmod +x image-syncer
-
-          # 并发任务数：跨境上行慢时调大有效（实测 4 并发 ≈ 2.3x 单连接）
+          if [ -z "$ARCH" ]; then ARCH="amd64"; fi
           PROC="${{ github.event.inputs.proc }}"
           if ! [[ "${PROC:-}" =~ ^[0-9]+$ ]] || [ "${PROC:-0}" -lt 1 ] || [ "${PROC:-0}" -gt 32 ]; then
-            PROC=12
+            PROC=6
           fi
-          echo "并发任务数: ${PROC}"
 
-          ARGS=(--auth=./auth.yaml --images=./images.yaml --os=linux --proc="${PROC}" --retries=2)
-          # --arch 是 stringArray，可传多个。
-          # 「全部平台」(all) 只同步 amd64 + arm64，不同步 386/ppc64le/riscv64/s390x 等，
-          # 因为这些平台在华为云 SWR 场景基本用不到，全量会显著拖慢同步。
-          case "$ARCH" in
-            all)
-              ARGS+=(--arch=amd64 --arch=arm64)
-              echo "Arch filter: amd64 + arm64 (全部平台仅这两个)"
-              ;;
-            *)
-              ARGS+=(--arch="$ARCH")
-              echo "Arch filter: $ARCH"
-              ;;
-          esac
+          echo "Arch filter: ${ARCH}"
+          echo "并发任务数 : ${PROC}"
 
-          # 无进展判定阈值（分钟）。注意：单个超大层（如 4GB）正常传输可能需要 20 分钟
-          # 而没有新日志，所以阈值必须留足余量，默认 30 分钟。
-          STALL_MINUTES="${{ github.event.inputs.stall_timeout }}"
-          if ! [[ "${STALL_MINUTES:-}" =~ ^[0-9]+$ ]] || [ "${STALL_MINUTES:-0}" -lt 5 ]; then
-            STALL_MINUTES=30
+          # 无进展判定：skopeo 传输大层时日志会长时间静默，不能靠日志判断。
+          # 看门狗改为监控网络增量，连续 STALL_MINUTES 分钟低于阈值就终止。
+          STALL="${{ github.event.inputs.stall_timeout }}"
+          if ! [[ "${STALL:-}" =~ ^[0-9]+$ ]] || [ "${STALL:-0}" -lt 1 ]; then
+            STALL=30
           fi
-          echo "无进展判定阈值: ${STALL_MINUTES} 分钟"
+          echo "无进展阈值 : ${STALL} 分钟"
 
-          LOG=syncer.log
-          : > "$LOG"
-
+          START=$(date +%s)
+          export ARCH PROC SKOPEO_IMAGE="$SKOPEO_IMAGE" TASK_TIMEOUT=3600
+          export PUSH_RESULT=/tmp/push-result.json
+          export STALL_MINUTES="$STALL"
           set +e
-          ./image-syncer "${ARGS[@]}" >> "$LOG" 2>&1 &
-          SYNC_PID=$!
-          tail -n +1 -f "$LOG" 2>/dev/null &
-          TAIL_PID=$!
-
-          last_size=-1
-          last_change=$(date +%s)
-          last_beat=0
-          stalled=0
-
-          while kill -0 "$SYNC_PID" 2>/dev/null; do
-            sleep 15
-            size=$(stat -c%s "$LOG" 2>/dev/null || echo 0)
-            now=$(date +%s)
-            if [ "$size" != "$last_size" ]; then
-              last_size=$size
-              last_change=$now
-              last_beat=0
-              continue
-            fi
-            idle=$(( (now - last_change) / 60 ))
-            if [ "$idle" -ge "$STALL_MINUTES" ]; then
-              stalled=1
-              break
-            fi
-            if [ "$idle" -gt "$last_beat" ] && [ $(( idle % 5 )) -eq 0 ]; then
-              last_beat=$idle
-              echo "… 已 ${idle} 分钟没有新层完成（阈值 ${STALL_MINUTES} 分钟），仍在传输中"
-            fi
-          done
-
-          if [ "$stalled" = "1" ]; then
-            kill -TERM "$SYNC_PID" 2>/dev/null
-            sleep 5
-            kill -KILL "$SYNC_PID" 2>/dev/null
-          fi
-          wait "$SYNC_PID"
-          syncer_status=$?
-          kill "$TAIL_PID" 2>/dev/null
-          wait "$TAIL_PID" 2>/dev/null
+          bash scripts/run_with_watchdog.sh \
+            python3 scripts/sync_with_skopeo.py 2>&1 | tee syncer.log
+          RC=${PIPESTATUS[0]}
           set -e
+          END=$(date +%s)
+          SECS=$((END - START))
 
-          if [ "$stalled" = "1" ]; then
-            {
-              echo "### ❌ 同步无进展，已自动终止"
-              echo ""
-              echo "连续 **${STALL_MINUTES} 分钟**没有任何新层完成，判定为传输卡死（与镜像大小无关，是链路停住）。"
-              echo ""
-              echo "| 项 | 值 |"
-              echo "|---|---|"
-              echo "| 源镜像 | \`${{ github.event.inputs.source }}\` |"
-              echo "| 阈值 | ${STALL_MINUTES} 分钟 |"
-              echo ""
-              echo "**已完成的层会保留在 SWR 中**，直接重跑会跳过它们、只补剩余的层。"
-              echo "若确认是超大镜像（单层超过 10GB）本身传输慢，可在手动触发时把 \`stall_timeout\` 调大。"
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=同步无进展::连续 ${STALL_MINUTES} 分钟无新层完成，已终止。已完成的层会保留，可直接重跑。"
-            exit 1
+          echo ""
+          echo "skopeo 退出码: $RC  耗时: ${SECS}s"
+          if [ "$RC" = "124" ]; then
+            echo "::error title=同步卡住::连续 ${STALL} 分钟无网络进展，已被看门狗终止"
+            exit 124
+          fi
+          if [ "$RC" != "0" ]; then
+            echo "::error title=同步失败::有镜像同步失败，具体原因见上方「↳ 原因」与 Job Summary"
+            exit "$RC"
           fi
 
-          # image-syncer 在「镜像没有匹配平台」时会跳过并以 0 退出，必须显式判定，
-          # 否则 Actions 显示成功但 SWR 里什么都没有。
-          if grep -q 'no manifest fits' "$LOG"; then
-            skipped=$(grep -c 'no manifest fits' "$LOG" || true)
-            {
-              echo "### ❌ 架构不匹配，已跳过同步"
-              echo ""
-              echo "镜像没有提供 **${ARCH}** 平台的 manifest，image-syncer 已跳过（共有 ${skipped} 条规则被跳过）。"
-              echo ""
-              echo "| 项 | 值 |"
-              echo "|---|---|"
-              echo "| 源镜像 | \`${{ github.event.inputs.source }}\` |"
-              echo "| 目标架构 | \`${ARCH}\` |"
-              echo ""
-              echo "**SWR 中不会出现对应镜像。** 该镜像实际支持的架构可用 \`docker manifest inspect <源镜像>\` 查看，然后在页面上把「目标架构」改成一致的值再重新触发。"
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=架构不匹配::镜像没有提供 ${ARCH} 平台的 manifest，已跳过同步（SWR 中不会有该镜像）。请切换目标架构后重试。"
-            exit 1
-          fi
+      # ── 跨区域分发（两跳：香港 → 北京四 → 华东二） ──
+      # 已验证：香港→华东二 直连不被支持（400 Invalid param），必须经北京四中转。
+      - name: Sync to 北京四
+        if: contains(format(',{0},', inputs.distribute_regions), ',cn-north-4,') || contains(format(',{0},', inputs.distribute_regions), ',cn-east-4,')
+        shell: bash
+        continue-on-error: true
+        env:
+          SWR_AK: ${{ secrets.SWR_AK }}
+          SWR_SK: ${{ secrets.SWR_SK }}
+          HK_SWR_PROJECT_ID: ${{ secrets.HK_SWR_PROJECT_ID }}
+          BJ_SWR_PROJECT_ID: ${{ secrets.BJ_SWR_PROJECT_ID }}
+          SOURCE_REGION: ap-southeast-1
+          TARGET_REGION: cn-north-4
+          RESULT_FILE: /tmp/dist-result-cn-north-4.json
+        run: |
+          DEST=${{ steps.parse_dest.outputs.destination }}
+          NAMESPACE=$(echo "$DEST" | cut -d/ -f2)
+          REPO_TAG=$(echo "$DEST" | cut -d/ -f3)
+          REPO="${REPO_TAG%%:*}"
+          TAG="${REPO_TAG##*:}"
+          NAMESPACE="$NAMESPACE" REPOSITORY="$REPO" TAG="$TAG" \
+            python3 scripts/sync_to_regions.py
 
-          # 非「架构不匹配」的失败：交给分类脚本输出中文原因（地址写错 / 不存在 / 限流 / 网络）
-          if [ "$syncer_status" != "0" ]; then
-            python3 scripts/classify_sync_failure.py --log "$LOG" \
-              --source "${{ github.event.inputs.source }}" --arch "$ARCH" || true
-            exit "$syncer_status"
-          fi
-
-          exit 0
+      - name: Sync to 华东二
+        if: contains(format(',{0},', inputs.distribute_regions), ',cn-east-4,')
+        shell: bash
+        continue-on-error: true
+        env:
+          SWR_AK: ${{ secrets.SWR_AK }}
+          SWR_SK: ${{ secrets.SWR_SK }}
+          BJ_SWR_PROJECT_ID: ${{ secrets.BJ_SWR_PROJECT_ID }}
+          SWR_PROJECT_ID: ${{ secrets.SWR_PROJECT_ID }}
+          SOURCE_REGION: cn-north-4
+          TARGET_REGION: cn-east-4
+          RESULT_FILE: /tmp/dist-result-cn-east-4.json
+        run: |
+          DEST=${{ steps.parse_dest.outputs.destination }}
+          NAMESPACE=$(echo "$DEST" | cut -d/ -f2)
+          REPO_TAG=$(echo "$DEST" | cut -d/ -f3)
+          REPO="${REPO_TAG%%:*}"
+          TAG="${REPO_TAG##*:}"
+          NAMESPACE="$NAMESPACE" REPOSITORY="$REPO" TAG="$TAG" \
+            python3 scripts/sync_to_regions.py
 
       - name: Set SWR repositories public
-        if: success() && github.event.inputs.public != 'false' && github.event.inputs.diagnose_only != 'true'
+        if: success() && github.event.inputs.public != 'false'
         shell: bash
         continue-on-error: true
         env:
@@ -314,11 +267,57 @@ jobs:
           SWR_SK: ${{ secrets.SWR_SK }}
           SWR_PROJECT_ID: ${{ secrets.SWR_PROJECT_ID }}
           HK_SWR_PROJECT_ID: ${{ secrets.HK_SWR_PROJECT_ID }}
+          BJ_SWR_PROJECT_ID: ${{ secrets.BJ_SWR_PROJECT_ID }}
         run: |
+          # 主目标（香港）
           DESTINATIONS=$(grep -v '^[[:space:]]*#' images.yaml \
             | sed '/^[[:space:]]*$/d' \
             | awk -F': ' '{print $2}' \
             | paste -sd, -)
-          echo "目标仓库: ${DESTINATIONS}"
-          python3 -m pip install --quiet --disable-pip-version-check huaweicloudsdkcore huaweicloudsdkswr
-          SWR_DESTINATIONS="$DESTINATIONS" python3 scripts/make_repo_public.py
+          echo "主目标: ${DESTINATIONS}"
+
+          # 分发目标：把 host 换掉即可（namespace/repo:tag 相同）
+          DIST="${{ inputs.distribute_regions }}"
+          EXTRA=""
+          if [[ ",$DIST," == *",cn-north-4,"* ]] || [[ ",$DIST," == *",cn-east-4,"* ]]; then
+            EXTRA="$EXTRA,$(echo "$DESTINATIONS" | sed 's#swr\.ap-southeast-1\.#swr.cn-north-4.#g')"
+          fi
+          if [[ ",$DIST," == *",cn-east-4,"* ]]; then
+            EXTRA="$EXTRA,$(echo "$DESTINATIONS" | sed 's#swr\.ap-southeast-1\.#swr.cn-east-4.#g')"
+          fi
+          ALL="${DESTINATIONS}${EXTRA}"
+          echo "全部目标: ${ALL}"
+
+          SWR_DESTINATIONS="$ALL" python3 scripts/make_repo_public.py
+
+      # 最后统一汇总：各区域地址、状态与耗时。
+      # if: always() 保证即使前面的步骤失败也输出一份可读的结果表。
+      - name: Write job summary
+        if: always()
+        shell: bash
+        env:
+          ARCH: ${{ github.event.inputs.arch }}
+          SOURCE_IMAGE: ${{ github.event.inputs.source }}
+          DIST_DIR: /tmp
+          PUSH_RESULT: /tmp/push-result.json
+          IMAGES_FILE: images.yaml
+        run: |
+          START=$(cat /tmp/job-start 2>/dev/null || date +%s)
+          NOW=$(date +%s)
+          TOTAL_SECS=$((NOW - START))
+          echo "本次 job 同步耗时: ${TOTAL_SECS}s"
+          TOTAL_SECS="$TOTAL_SECS" python3 scripts/write_job_summary.py
+
+      # 各区域的真实结果回传给 Worker 写进 D1。
+      # Job Summary 的内容 GitHub API 读不到，所以由 workflow 主动上报。
+      - name: Report region results
+        if: always()
+        shell: bash
+        continue-on-error: true
+        env:
+          # Worker 地址是公开的，直接写死比依赖 variable 更省一步配置
+          WORKER_URL: 'https://image-sync-proxy.wenguang0816.workers.dev'
+          REPORT_TOKEN: ${{ secrets.REPORT_TOKEN }}
+          PUSH_RESULT: /tmp/push-result.json
+          DIST_DIR: /tmp
+        run: python3 scripts/report_results.py

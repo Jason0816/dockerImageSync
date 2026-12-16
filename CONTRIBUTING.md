@@ -136,7 +136,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<worker-url>/api/config  # 401
 
 涉及同步链路的改动，**必须真跑一次同步**并确认：
 
-- `Generate images.yaml from inputs` / `Run image-syncer` / 设为公开 三步状态正确
+- `Generate images.yaml from inputs` / `Run skopeo sync` / 设为公开 三步状态正确
 - 目标 tag 的 manifest 平台与所选架构一致
 - 失败场景下 Job Summary 有中文分类
 

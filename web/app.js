@@ -1152,7 +1152,8 @@ function buildHistoryItem({ runId, conclusion, status, source, destination, text
 function parseRunTitle(title) {
   const raw = String(title || '').trim();
   let body = raw.replace(/^Sync\s+/i, '');
-  // 先剥离末尾的同步引擎标记，如 (skopeo) / (image-syncer)
+  // 先剥离末尾的同步引擎标记；历史记录里曾有 (image-syncer) / (skopeo) 后缀，
+  // 保留兼容以免旧标题解析出脏地址
   body = body.replace(/\s*\((?:skopeo|image-syncer)\)\s*$/i, '').trim();
 
   // 末尾的 [amd64] / [arm64] / [all] 是工作流写入的架构标记
