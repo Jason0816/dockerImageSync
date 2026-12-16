@@ -278,16 +278,25 @@
       h1.with-logo:hover .logo { transform: translateY(-2px); }
     }
 
-    .subtitle { font-size: 0.84rem; color: var(--muted); margin: 0.3rem 0 1.6rem; }
+    .subtitle { font-size: 0.82rem; color: var(--muted); margin: 0.25rem 0 1rem; }
 
-    .form-group { margin-bottom: 1.1rem; }
+    .form-group { margin-bottom: 0.72rem; }
+
+    /* 并排布局：目标组织 + 主区域 */
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.6rem;
+    }
+
+    .form-row .form-group { margin-bottom: 0.72rem; }
 
     label {
       display: block;
       font-size: 0.76rem;
       font-weight: 600;
       color: var(--muted);
-      margin-bottom: 0.35rem;
+      margin-bottom: 0.28rem;
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
@@ -318,7 +327,7 @@
     input::placeholder { color: var(--faint); }
     input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft-bg); }
 
-    .hint { font-size: 0.72rem; color: var(--dim); margin-top: 0.3rem; }
+    .hint { font-size: 0.67rem; color: var(--dim); margin-top: 0.2rem; line-height: 1.45; }
 
     /* 源地址缺失 registry 时的提示条（信息级，非阻断） */
     .resolve-note {
@@ -511,12 +520,12 @@
 
     .region-chips .chip { flex: 1 1 0; min-width: 0; }
 
-    .region-chips .chip-body { padding: 0.55rem 0.7rem; }
+    .region-chips .chip-body { padding: 0.45rem 0.62rem; }
 
-    .region-chips .chip-name { font-size: 0.82rem; }
+    .region-chips .chip-name { font-size: 0.78rem; }
 
     .region-chips .chip-desc {
-      font-size: 0.68rem;
+      font-size: 0.63rem;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -526,13 +535,17 @@
     .primary-region {
       display: flex;
       align-items: center;
-      gap: 0.4rem;
-      padding: 0.55rem 0.7rem;
+      gap: 0.45rem;
+      /* 与输入框保持等高，并排时不破坏对齐 */
+      padding: 0.68rem 0.85rem;
       border-radius: 8px;
       background: var(--locked-bg);
       border: 1px solid var(--input-border);
-      font-size: 0.8rem;
+      font-size: 0.9rem;
       color: var(--text-soft);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .primary-region::before {
@@ -636,8 +649,8 @@
     .chip-body {
       display: flex;
       flex-direction: column;
-      gap: 0.1rem;
-      padding: 0.5rem 0.7rem;
+      gap: 0.08rem;
+      padding: 0.42rem 0.62rem;
       border: 1px solid var(--input-border);
       border-radius: 10px;
       background: var(--input-bg);
@@ -668,7 +681,7 @@
     .chip input:checked + .chip-body .chip-name { color: var(--accent-text); }
 
     .chip-desc {
-      font-size: 0.66rem;
+      font-size: 0.63rem;
       color: var(--dim);
       line-height: 1.3;
       letter-spacing: normal;
@@ -760,7 +773,7 @@
       display: flex;
       align-items: center;
       gap: 0.5rem;
-      margin: -0.7rem 0 1rem;
+      margin: 0 0 0.75rem;
       font-size: 0.74rem;
       color: var(--muted);
     }
@@ -1511,8 +1524,8 @@
     }
 
     .preview {
-      margin: 0.35rem 0 1.1rem;
-      padding: 0.65rem 0.8rem;
+      margin: 0.3rem 0 0.55rem;
+      padding: 0.5rem 0.7rem;
       border-radius: 8px;
       background: var(--preview-bg);
       border: 1px dashed var(--preview-border);
@@ -1520,8 +1533,8 @@
       color: var(--accent-text);
       /* 优先在 / 和 : 附近断行，避免把 tag 从中间劈开 */
       overflow-wrap: anywhere;
-      min-height: 2.3rem;
-      line-height: 1.5;
+      min-height: 1.9rem;
+      line-height: 1.45;
       display: flex;
       align-items: center;
       gap: 0.5rem;
@@ -1801,6 +1814,12 @@
 
       .subtitle { font-size: 0.8rem; margin-bottom: 1.2rem; }
 
+      /* 窄屏：并排字段改为单列，避免挤压 */
+      .form-row {
+        grid-template-columns: 1fr;
+        gap: 0;
+      }
+
       /* iOS 下小于 16px 的表单控件会触发自动放大 */
       input, select, .history-search { font-size: 16px; }
 
@@ -2048,38 +2067,38 @@
           </div>
         </div>
 
-        <div class="form-group">
-          <label for="org">目标组织</label>
-          <div class="field-inline">
-            <input type="text" id="org" name="org" value="ascend-sync" placeholder="ascend-sync" readonly />
-            <button type="button" id="orgLock" class="lock-btn" aria-pressed="true"
-                    title="点击解锁以修改" aria-label="解锁组织名">
-              <svg class="icon-locked" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                   stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4.5" y="10.5" width="15" height="10" rx="2.2" />
-                <path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9" />
-              </svg>
-              <svg class="icon-unlocked" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                   stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4.5" y="10.5" width="15" height="10" rx="2.2" />
-                <path d="M8 10.5V7.6a4 4 0 0 1 7.6-1.7" />
-              </svg>
-            </button>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="org">目标组织</label>
+            <div class="field-inline">
+              <input type="text" id="org" name="org" value="ascend-sync" placeholder="ascend-sync" readonly />
+              <button type="button" id="orgLock" class="lock-btn" aria-pressed="true"
+                      title="点击解锁以修改" aria-label="解锁组织名">
+                <svg class="icon-locked" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4.5" y="10.5" width="15" height="10" rx="2.2" />
+                  <path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9" />
+                </svg>
+                <svg class="icon-unlocked" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4.5" y="10.5" width="15" height="10" rx="2.2" />
+                  <path d="M8 10.5V7.6a4 4 0 0 1 7.6-1.7" />
+                </svg>
+              </button>
+            </div>
           </div>
-          <div class="hint" id="orgHint">SWR 组织名，默认 ascend-sync；已锁定，解锁后可修改</div>
-        </div>
 
-        <div class="form-group" id="regionGroup">
-          <label>主区域</label>
-          <div class="primary-region" id="primaryRegion">中国-香港</div>
-          <div class="hint">镜像先同步到香港（实测上传最快），再按需分发到其他区域</div>
+          <div class="form-group">
+            <label for="primaryRegion">主区域</label>
+            <div class="primary-region" id="primaryRegion">中国-香港</div>
+          </div>
         </div>
 
         <div class="form-group" id="distributeGroup" hidden>
           <label id="distributeLabel">分发到其他区域</label>
           <div class="region-chips" id="distributeChips" role="group"
                aria-labelledby="distributeLabel"></div>
-          <div class="hint" id="distributeHint">不选则只保留香港；华东二需经北京四中转</div>
+          <div class="hint" id="distributeHint">镜像先同步到香港，再按需分发；不勾选则只保留香港</div>
         </div>
 
         <div class="form-group" id="archGroup">

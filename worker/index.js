@@ -590,7 +590,7 @@ function parseImage(source) {
  */
 const REGION_PRESETS = {
   'cn-east-4': {
-    label: '华东二（上海）',
+    label: '华东二（芜湖）',
     registry: 'swr.cn-east-4.myhuaweicloud.com',
   },
   'ap-southeast-1': {
@@ -612,6 +612,9 @@ const DISTRIBUTE_VIA = {
   'cn-north-4': 'ap-southeast-1',  // 北京四 由香港直连
   'cn-east-4': 'cn-north-4',       // 华东二 必须经北京四中转
 };
+
+// 分发列表的展示顺序：北京四在前，华东二在后（与链路方向一致）
+const DISTRIBUTE_ORDER = ['cn-north-4', 'cn-east-4'];
 
 /** 从 registry 域名反推 region id */
 function regionFromRegistry(registry) {
@@ -753,14 +756,23 @@ async function handleConfig(env) {
       label: REGION_PRESETS[defaultRegion].label,
       registry: REGION_PRESETS[defaultRegion].registry,
     },
-    // 可作为「分发目标」的区域（不含主区域），附带中转信息供前端提示
-    distribute_regions: Object.entries(REGION_PRESETS)
-      .filter(([id]) => id !== defaultRegion)
-      .map(([id, cfg]) => ({
+    // 可作为「分发目标」的区域（不含主区域），按链路顺序排列并附带中转信息
+    distribute_regions: Object.keys(REGION_PRESETS)
+      .filter((id) => id !== defaultRegion)
+      .sort((a, b) => {
+        const ia = DISTRIBUTE_ORDER.indexOf(a);
+        const ib = DISTRIBUTE_ORDER.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      })
+      .map((id) => ({
         id,
-        label: cfg.label,
-        registry: cfg.registry,
+        label: REGION_PRESETS[id].label,
+        registry: REGION_PRESETS[id].registry,
         via: DISTRIBUTE_VIA[id] || null,
+        // 中转节点的中文名，前端直接展示，避免出现 cn-north-4 这类裸 id
+        via_label: DISTRIBUTE_VIA[id] && REGION_PRESETS[DISTRIBUTE_VIA[id]]
+          ? REGION_PRESETS[DISTRIBUTE_VIA[id]].label
+          : null,
       })),
     regions: Object.entries(REGION_PRESETS).map(([id, cfg]) => ({
       id,

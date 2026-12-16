@@ -147,17 +147,25 @@ jobs:
           echo "destination=$DEST" >> "$GITHUB_OUTPUT"
           echo "解析到目标: $DEST"
 
+      # 分发与「设为公开」都依赖华为云 SDK，统一在这里安装一次。
+      # 注意：这一步不能带 continue-on-error —— 装不上就说明后续步骤必然失败，
+      # 应该直接让整个 job 报错，而不是被后续的 continue-on-error 掩盖。
+      - name: Install Huawei Cloud SDK
+        shell: bash
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check \
+            huaweicloudsdkcore huaweicloudsdkswr pyyaml
+          python3 -c "import huaweicloudsdkcore, huaweicloudsdkswr, yaml; print('SDK 就绪')"
+
       - name: Prepare skopeo
         shell: bash
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check pyyaml
           echo "=== 拉取 skopeo 镜像 ==="
           docker pull "$SKOPEO_IMAGE"
           echo "=== 版本 ==="
           docker run --rm "$SKOPEO_IMAGE" --version
           echo "=== 是否支持 --strip-removed-platforms ==="
-          if docker run --rm "$SKOPEO_IMAGE" copy --help 2>&1 | grep -q 'strip-removed-platforms'; then
-            echo "支持 ✅"
+          if docker run --rm "$SKOPEO_IMAGE" copy --help 2>&1 | grep -q 'strip-removed-platforms'; then            echo "支持 ✅"
           else
             echo "不支持 ❌（all 架构会失败）"
           fi
@@ -276,5 +284,4 @@ jobs:
           ALL="${DESTINATIONS}${EXTRA}"
           echo "全部目标: ${ALL}"
 
-          python3 -m pip install --quiet --disable-pip-version-check huaweicloudsdkcore huaweicloudsdkswr
           SWR_DESTINATIONS="$ALL" python3 scripts/make_repo_public.py

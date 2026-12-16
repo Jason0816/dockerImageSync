@@ -524,7 +524,7 @@ function renderDistributeChips(options) {
     name.textContent = r.label;
     const desc = document.createElement('span');
     desc.className = 'chip-desc';
-    desc.textContent = r.via ? `经 ${r.via} 中转` : r.registry;
+    desc.textContent = r.via_label ? `经${r.via_label}中转` : '直连';
     desc.title = r.registry;
     body.append(name, desc);
 
@@ -537,12 +537,12 @@ function renderDistributeChips(options) {
   }
 }
 
-/** 渲染主区域展示 */
+/** 渲染主区域展示（只显示区域名，完整域名放 title，避免窄列折行） */
 function renderPrimaryRegion(primary) {
   const el = document.getElementById('primaryRegion');
   if (!el || !primary) return;
-  el.textContent = `${primary.label}（${primary.registry}）`;
-  el.title = primary.registry;
+  el.textContent = primary.label;
+  el.title = primary.registry || '';
 }
 
 function clearArchError() {
