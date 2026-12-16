@@ -32,6 +32,21 @@ on:
         required: false
         type: string
         default: '30'
+      diagnose:
+        description: '可选：先跑一次链路测速（下载/上传各采样 200MB），用于排查同步过慢（true / false）'
+        required: false
+        type: string
+        default: 'false'
+      diagnose_only:
+        description: '可选：只做链路测速，不同步镜像（true / false）。用于快速判断当前跨境链路是否可用'
+        required: false
+        type: string
+        default: 'false'
+      proc:
+        description: '并发传输任务数（默认 12）。跨境上行慢时可调大（8-16），受 SWR 限制不建议超过 16'
+        required: false
+        type: string
+        default: '12'
 
 jobs:
   sync:
@@ -115,7 +130,26 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Diagnose network link
+        if: github.event.inputs.diagnose == 'true' || github.event.inputs.diagnose_only == 'true'
+        shell: bash
+        continue-on-error: true
+        env:
+          SOURCE: ${{ github.event.inputs.source }}
+          SWR_REGISTRY: ${{ vars.SWR_REGISTRY || 'swr.cn-east-4.myhuaweicloud.com' }}
+          SWR_ORG: ${{ vars.SWR_ORG || 'ascend-sync' }}
+          SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
+          SWR_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+          SOURCE_DOCKERHUB_USER: ${{ secrets.SOURCE_DOCKERHUB_USER }}
+          SOURCE_DOCKERHUB_PASS: ${{ secrets.SOURCE_DOCKERHUB_PASS }}
+          SOURCE_QUAY_USER: ${{ secrets.SOURCE_QUAY_USER }}
+          SOURCE_QUAY_PASS: ${{ secrets.SOURCE_QUAY_PASS }}
+          SOURCE_GHCR_USER: ${{ secrets.SOURCE_GHCR_USER }}
+          SOURCE_GHCR_PASS: ${{ secrets.SOURCE_GHCR_PASS }}
+        run: python3 scripts/diagnose_network.py
+
       - name: Run image-syncer
+        if: github.event.inputs.diagnose_only != 'true'
         shell: bash
         env:
           SWR_USERNAME: ${{ secrets.SWR_USERNAME }}
@@ -141,7 +175,14 @@ jobs:
           tar -xzf image-syncer.tar.gz image-syncer
           chmod +x image-syncer
 
-          ARGS=(--auth=./auth.yaml --images=./images.yaml --os=linux --proc=6 --retries=2)
+          # 并发任务数：跨境上行慢时调大有效（实测 4 并发 ≈ 2.3x 单连接）
+          PROC="${{ github.event.inputs.proc }}"
+          if ! [[ "${PROC:-}" =~ ^[0-9]+$ ]] || [ "${PROC:-0}" -lt 1 ] || [ "${PROC:-0}" -gt 32 ]; then
+            PROC=12
+          fi
+          echo "并发任务数: ${PROC}"
+
+          ARGS=(--auth=./auth.yaml --images=./images.yaml --os=linux --proc="${PROC}" --retries=2)
           # --arch 是 stringArray，可传多个。
           # 「全部平台」(all) 只同步 amd64 + arm64，不同步 386/ppc64le/riscv64/s390x 等，
           # 因为这些平台在华为云 SWR 场景基本用不到，全量会显著拖慢同步。
@@ -258,7 +299,7 @@ jobs:
           exit 0
 
       - name: Set SWR repositories public
-        if: success() && github.event.inputs.public != 'false'
+        if: success() && github.event.inputs.public != 'false' && github.event.inputs.diagnose_only != 'true'
         shell: bash
         continue-on-error: true
         env:
