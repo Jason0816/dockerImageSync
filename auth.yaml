@@ -15,3 +15,10 @@ docker.io:
 quay.io:
   username: ${SOURCE_QUAY_USER}
   password: ${SOURCE_QUAY_PASS}
+
+# GitHub Container Registry
+# 认证可提升拉取配额与带宽（匿名拉取对大会话限速明显）
+# 用户名 = GitHub 用户名；密码 = PAT（classic 勾 read:packages）
+ghcr.io:
+  username: ${SOURCE_GHCR_USER}
+  password: ${SOURCE_GHCR_PASS}
