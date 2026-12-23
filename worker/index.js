@@ -1032,13 +1032,65 @@ function durationBetween(startIso, endIso) {
   return Math.round((b - a) / 1000);
 }
 
-async function handleRuns(env, url) {
-  if (!env.GITHUB_REPO || !env.GITHUB_TOKEN) {
-    return jsonResponse(env, { error: 'Server misconfiguration' }, 500);
-  }
 
+/**
+ * GitHub 不可用时的降级数据源：直接用 D1 里已索引的记录拼出运行列表。
+ * 返回结构与 /api/runs 正常路径一致，并带上 degraded 标记。
+ */
+async function fallbackRunsFromD1(env, limit, reason) {
+  if (!env.DB) return null;
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT run_id, source, destination, arch, conclusion, duration_seconds,
+              created_at, finished_at, regions, region_status
+         FROM syncs
+        WHERE deleted_at IS NULL
+        ORDER BY created_at DESC
+        LIMIT ?1`
+    ).bind(limit).all();
+    if (!results || !results.length) return null;
+
+    const runs = results.map((r) => {
+      let statuses = [];
+      try {
+        const parsed = JSON.parse(r.region_status || '[]');
+        if (Array.isArray(parsed)) {
+          statuses = parsed
+            .filter((x) => x && typeof x.id === 'string')
+            .map((x) => ({ id: x.id, ok: Boolean(x.ok), secs: x.secs ?? null }));
+        }
+      } catch { /* 忽略损坏数据 */ }
+      const archLabel = r.arch === 'all' ? 'amd64+arm64' : (r.arch || '');
+      return {
+        id: r.run_id,
+        title: `Sync ${r.source} → ${r.destination}${archLabel ? ` [${archLabel}]` : ''}`,
+        status: r.conclusion ? 'completed' : 'in_progress',
+        conclusion: r.conclusion || null,
+        created_at: r.created_at,
+        duration_seconds: r.duration_seconds,
+        html_url: `https://github.com/${env.GITHUB_REPO}/actions/runs/${r.run_id}`,
+        regions: r.regions
+          ? String(r.regions).split(',').map((s) => s.trim()).filter(Boolean)
+          : [],
+        region_status: statuses,
+      };
+    });
+    return { ok: true, runs, degraded: true, degraded_reason: reason };
+  } catch (err) {
+    console.error('fallback runs failed:', err && err.message);
+    return null;
+  }
+}
+
+async function handleRuns(env, url) {
   const rawLimit = Number(url.searchParams.get('limit'));
   const limit = Math.min(Math.max(Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 15, 1), 50);
+
+  if (!env.GITHUB_REPO || !env.GITHUB_TOKEN) {
+    const fallback = await fallbackRunsFromD1(env, limit, 'GitHub 未配置');
+    if (fallback) return jsonResponse(env, fallback);
+    return jsonResponse(env, { error: 'Server misconfiguration' }, 500);
+  }
 
   try {
     const resp = await githubFetch(
@@ -1046,6 +1098,8 @@ async function handleRuns(env, url) {
       `/repos/${env.GITHUB_REPO}/actions/runs?per_page=${limit}`
     );
     if (!resp.ok) {
+      const fallback = await fallbackRunsFromD1(env, limit, `GitHub API returned ${resp.status}`);
+      if (fallback) return jsonResponse(env, fallback);
       return jsonResponse(env, { ok: false, error: `GitHub API returned ${resp.status}` }, 502);
     }
 
@@ -1120,6 +1174,8 @@ async function handleRuns(env, url) {
     return jsonResponse(env, { ok: true, runs });
   } catch (err) {
     console.error('runs failed:', err);
+    const fallback = await fallbackRunsFromD1(env, limit, 'Failed to contact GitHub API');
+    if (fallback) return jsonResponse(env, fallback);
     return jsonResponse(env, { ok: false, error: 'Failed to contact GitHub API' }, 502);
   }
 }

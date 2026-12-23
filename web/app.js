@@ -1822,6 +1822,18 @@ async function deleteRuns(ids) {
 }
 
 /** 拉取全局运行记录（失败则回退本地缓存） */
+
+function setDegradedNote(text) {
+  const el = document.getElementById('degradedNote');
+  if (!el) return;
+  if (text) {
+    el.textContent = text;
+    el.hidden = false;
+  } else {
+    el.hidden = true;
+  }
+}
+
 async function refreshHistory() {
   if (!getToken()) {
     historyMode = 'local';
@@ -1838,6 +1850,11 @@ async function refreshHistory() {
     globalRuns = data.runs || [];
     historyMode = 'global';
     writeRunsCache(globalRuns);
+    setDegradedNote(
+      data.degraded
+        ? `GitHub 暂不可用（${data.degraded_reason || 'API 错误'}），当前显示本地索引记录`
+        : ''
+    );
   } catch {
     // 已有会话快照时保留它，避免回退到更旧的本地缓存
     if (!globalRuns.length) historyMode = 'local';
